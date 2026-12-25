@@ -63,8 +63,10 @@ class PluginChecks(unittest.TestCase):
         return json.loads(p.stdout or "{}").get("additional_context","")
 
     def test_session_matrix(self):
-        main=self.hook("SessionStart")
+        start=self.hook("SessionStart")
+        main=self.hook("UserPromptSubmit")
         self.assertRegex(main,r"scope [0-9a-f]{24}")
+        self.assertTrue(start.startswith(main))
         self.assertEqual(main,self.hook(cwd="e:/scope-test/"))
         self.assertEqual(main,self.hook(agent_id="child"))
         self.assertNotEqual(main,self.hook(session="fresh-root"))
