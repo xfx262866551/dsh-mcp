@@ -6,6 +6,12 @@ DSH MCP 是 DeepSeekRuntime 的 Windows 专用 MCP 桥接，当前公开预览/�
 
 [English](README.en.md) · [变更记录](CHANGELOG.md) · [贡献](CONTRIBUTING.md) · [安全](SECURITY.md) · [许可证](LICENSE)
 
+## 首次使用 3 步（Quick Start）
+
+1. 装好插件：按[候选检查](docs/reports/m3.md)生成或复制 0.9.0 完整插件到客户端插件目录。
+2. 打开反重力左侧「DSH 控制台 → 实时配置」，选择权限模式与 DSH 模式预设（需要多代理协作可勾选 Superagent），勾选「自动放行当前打开的项目目录」，检查模型权重队列后点「保存并立即生效」。
+3. 新开一个对话直接描述目标，体验按情况自主委派：纯问答或 1-2 行极小改动直接处理；多文件阅读或修改、Bug 排查、重构、跑测试、构建与体检默认先 dsh_ready 再 dsh_delegate（仍尊重你的明确拒绝与权限边界）。详见[自主委派说明](docs/reports/m10.md)。
+
 ## 本地使用
 
 需要 Windows、Python 3.12、Node.js 和另行安装的 DeepSeek Harness。以下命令在项目根目录运行。

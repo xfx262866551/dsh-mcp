@@ -6,6 +6,12 @@
 
 DSH MCP is a Windows-only MCP bridge connecting a trusted MCP client to the DeepSeekRuntime headless CLI. This public preview / release candidate (2.1.0rc8, Antigravity plugin 0.9.0) is licensed under the [MIT License](LICENSE), Copyright (c) 2026 xfx262866551. Install DSH and Node separately. Use Python 3.12 on Windows. No model credentials, DSH binaries or user profiles ship with the package. Native plugin processes run unsandboxed inside the DSH process.
 
+## First 3 steps (Quick Start)
+
+1. Install the plugin: stage or copy the 0.9.0 full plugin into the client plugin folder as described in [candidate checks](docs/reports/m3.md).
+2. Open the Antigravity sidebar `DSH 控制台` → `实时配置` (Live Config), choose the permission mode and DSH mode preset (tick Superagent for multi-agent work), tick `自动放行当前打开的项目目录` to allow the opened project, review the model weight queue and click `保存并立即生效`.
+3. Start a new chat and state the goal. Tiny questions or 1-2 line edits are handled directly; multi-file reading or edits, bug hunting, refactoring, tests, builds and reviews default to dsh_ready then dsh_delegate, while still respecting explicit opt-outs and permission limits. See [goal delegation](docs/reports/m10.md).
+
 ## Install
 
 From the unpacked source folder in PowerShell, use a new environment.

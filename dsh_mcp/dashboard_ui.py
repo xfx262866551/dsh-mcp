@@ -31,6 +31,7 @@ th{background:#f8fafc;position:sticky;top:0}tbody tr{cursor:pointer}tbody tr:hov
 dialog{width:min(430px,98vw);margin:0 0 0 auto;max-height:100vh;height:100%;border:0;padding:30px;color:inherit}
 dialog::backdrop{background:#11233a55}dialog h2{font-size:20px;overflow-wrap:anywhere}dialog p{display:flex;justify-content:space-between;gap:18px;border-bottom:1px solid #e5ebf1;padding:10px 0}dialog b{overflow-wrap:anywhere;text-align:right}
 [hidden]{display:none!important}#warning{color:#943416;background:#fff2df;padding:14px}
+#cfgOnboard{background:#eef7f6;border-left:4px solid #126b63;padding:12px 16px;margin:14px 22px 0;border-radius:8px;font-size:13px;line-height:1.7}
 @media(max-width:980px){.graphs{grid-template-columns:1fr}.graphs>div+div{margin-top:52px;border-top:1px solid #e5ebf1;padding-top:20px}.stats{grid-template-columns:1fr 1fr;row-gap:20px}.stats div{padding:0 15px}.tools{margin:0}header{padding-top:12px}nav{order:3;width:100%;margin:0}nav button{padding:12px 16px}.filters input{margin:0;width:100%}strong{font-size:23px}td,th{padding:12px}.graphs>div{padding:0 14px}.bar:nth-child(even) span{display:none}.split{gap:6px}.legend{font-size:11px}}
 </style>
 <header><div class="brand"><svg viewBox="0 0 32 32" fill="none" stroke="#61e4cf" stroke-width="3" stroke-linejoin="round"><path d="M3 6h14l11 10-11 10H3l10-10z"/><path stroke="white" d="M3 16h4"/></svg>DSH MCP</div>
@@ -46,7 +47,8 @@ dialog::backdrop{background:#11233a55}dialog h2{font-size:20px;overflow-wrap:any
 <section id="records"><div class="row filters"><h2 id="title">最近任务</h2><small id="count"></small><input type="search" id="query" class="push" placeholder="搜索任务或项目" aria-label="搜索任务或项目"><select id="state" aria-label="状态"></select></div>
 <div class="table"><table><thead></thead><tbody></tbody></table><div class="blank" hidden></div></div>
 <div class="row filters" id="pager" hidden><button id="prev">上一页</button><span id="pageNo"></span><button id="next">下一页</button></div></section>
-<section id="configPane" hidden><div class="filters"><h2>实时运行配置（保存后热重载，反重力下一次派发即生效）</h2><small id="cfgStatus" class="sub">尚未读取配置…</small>
+<section id="configPane" hidden><div id="cfgOnboard" hidden><b>首次使用 3 步</b>　① 选择权限模式与 DSH 模式预设（需要多代理协作可勾选 Superagent）→ ② 勾选「自动放行当前打开的项目目录」→ ③ 检查模型权重队列后点「保存并立即生效」。保存成功后本提示自动隐藏。</div>
+<div class="filters"><h2>实时运行配置（保存后热重载，反重力下一次派发即生效）</h2><small id="cfgStatus" class="sub">尚未读取配置…</small>
 <div class="row" style="margin:14px 0;gap:18px">
 <label>权限模式 <select id="cfgPerm"><option value="read-only">只读 (read-only)</option><option value="workspace-write">工作区可写 (workspace-write)</option><option value="danger-full-access">全权限无审批 (danger-full-access)</option></select></label>
 <label><input type="checkbox" id="cfgSuper"> 开启 Superagent（自动委派子代理 / 多代理协作 + 全权限无审批）</label>
@@ -162,6 +164,7 @@ async function loadConfig(){
    const res=await fetch('/config',{headers:{Authorization:'Bearer '+secret}});
    if(!res.ok)throw Error();
    cfgData=await res.json();
+   const ob=$('#cfgOnboard');if(ob)ob.hidden=cfgData.status!=='default';
    $('#cfgPerm').value=cfgData.config.permission_mode;
    $('#cfgSuper').checked=!!cfgData.superagent;
    $('#cfgSession').value=cfgData.session_mode;

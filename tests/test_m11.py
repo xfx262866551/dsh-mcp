@@ -1,5 +1,7 @@
 from http.client import HTTPConnection
+import importlib.util
 import json
+import os
 from pathlib import Path
 import tempfile
 import threading
@@ -7,8 +9,11 @@ import unittest
 from unittest.mock import patch
 
 from dsh_mcp import dashboard as dash, delegation, runtime_config, server as srv
+from dsh_mcp import dashboard_ui, panel_ui
 from dsh_mcp.policy import Policy
 from ops import release
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 class RuntimeConfigTests(unittest.TestCase):
@@ -147,3 +152,44 @@ class BuildCandidatesM11Tests(unittest.TestCase):
             self.assertEqual(primary["provider"], "my")
             self.assertEqual(primary["model"], "m-a")
             self.assertEqual([c["model"] for c in pool], ["m-a", "m-b"])
+
+
+class OnboardingGuidanceTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.home = self.root / "home"
+        self.home.mkdir()
+
+    def test_console_onboarding_bar_hidden_until_configured(self):
+        panel = panel_ui.render(False)
+        for page in (dashboard_ui.PAGE, panel):
+            self.assertIn('id="cfgOnboard" hidden', page)
+            self.assertIn("首次使用 3 步", page)
+            self.assertIn("勾选「自动放行当前打开的项目目录」", page)
+            self.assertIn("保存成功后本提示自动隐藏", page)
+            self.assertIn("cfgData.status!=='default'", page)
+        self.assertNotIn("fetch(", panel)
+
+    def test_hook_routing_and_first_run_reminder(self):
+        spec = importlib.util.spec_from_file_location("dsh_antigravity_context",
+                                                      ROOT / "plugins/antigravity/context.py")
+        ctx = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(ctx)
+        base = dict(session_id="chat-root", cwd=str(self.root))
+        with patch.dict(os.environ, {"DSH_HOME": str(self.home)}):
+            start = ctx.handle(dict(base, hook_event_name="SessionStart"))["additional_context"]
+            prompt = ctx.handle(dict(base, hook_event_name="UserPromptSubmit"))["additional_context"]
+            self.assertRegex(start, r"DSH scope [0-9a-f]{24}")
+            for text in (start, prompt):
+                self.assertIn("dsh_ready", text)
+                self.assertIn("dsh_delegate", text)
+                self.assertIn("dsh_follow", text)
+                self.assertIn("multi-file", text)
+                self.assertIn("1-2 line", text)
+            self.assertIn("实时配置", start)
+            self.assertNotIn("实时配置", prompt)
+            # Existence only: an unparsable file still counts as configured and hides the reminder.
+            (self.home / "mcp-runtime-config.json").write_text("not-json", encoding="utf8")
+            configured = ctx.handle(dict(base, hook_event_name="SessionStart"))
+            self.assertEqual(configured, ctx.handle(dict(base, hook_event_name="UserPromptSubmit")))
+            self.assertNotIn("实时配置", configured["additional_context"])

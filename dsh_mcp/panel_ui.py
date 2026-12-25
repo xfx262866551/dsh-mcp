@@ -20,6 +20,7 @@ textarea{width:100%;min-height:86px;background:inherit;color:inherit;border:1px 
 [data-theme=dark] .bars{background:none;border-color:#40556e}
 [data-theme=dark] .badge{color:white!important}
 [data-theme=dark] #feedback{color:#7cddcb}
+[data-theme=dark] #cfgOnboard{background:#244356;border-left-color:#4cdbca}
 @media(max-width:600px){
  .bar span{white-space:nowrap;bottom:-20px;font-size:10px}.graphs{padding-bottom:30px}
  .stats div{padding:0 8px}.stats strong{font-size:20px}
@@ -145,6 +146,7 @@ $('#reveal').onclick=()=>{
 $('dialog').onclose=()=>{resize();if(ready&&code)load()};
 new MutationObserver(resize).observe($('dialog'),{attributes:true,attributeFilter:['open']});
 function renderConfigRows(cfgData){
+  const ob=$('#cfgOnboard');if(ob)ob.hidden=cfgData.status!=='default';
   $('#cfgPerm').value=cfgData.config.permission_mode;
   $('#cfgSuper').checked=!!cfgData.superagent;
   $('#cfgSession').value=cfgData.session_mode;

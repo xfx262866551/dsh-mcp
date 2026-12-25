@@ -5,6 +5,18 @@ description: Proactively use local DSH for project investigation, implementation
 
 Use exactly one DSH server. Stop if unavailable or ambiguous. Pass the absolute working directory and prefer read-only. Never send an Antigravity chat ID as session_id.
 
+### First run: 3 steps
+1. Open the Antigravity sidebar entry `DSH 控制台` and switch to the `实时配置` (Live Config) tab.
+2. Confirm the permission mode, Superagent, the DSH mode preset, and tick `自动放行当前打开的项目目录` so the currently opened project directory is allowed automatically.
+3. Review the provider/model weight queue, then click `保存并立即生效` (save and apply now). Settings apply to the next dispatch without restarting.
+
+### When to delegate by default vs handle directly
+| Request | Default action |
+| --- | --- |
+| Pure question, explanation, or a 1-2 line tiny edit | Handle directly, no DSH call |
+| Multi-file reading or edits, bug hunting, refactoring, running tests, builds or code review | Call dsh_ready with the hook scope and current absolute cwd first, then dsh_delegate |
+| Explicit user opt-out, data boundary, denied permission or spent budget | Handle directly or stop; never route around the limit |
+
 ### M10 goal workflow
 You own the plan, acceptance criteria and final answer. For a substantial coding request, consider DSH immediately. Keep trivial questions local. Respect explicit opt-outs, permitted files, privacy, provider permissions and cost limits. Do not delegate anything the user has not authorized. Never ask users for protocol identifiers or make them operate a panel.
 

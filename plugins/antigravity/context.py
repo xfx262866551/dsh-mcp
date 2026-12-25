@@ -2,10 +2,39 @@
 from pathlib import Path
 import json
 import ntpath
+import os
 import sys
 if not (Path(__file__).parent / "dsh_mcp").is_dir():
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from dsh_mcp.scope import scope_id
+
+RUNTIME_CONFIG_NAME = "mcp-runtime-config.json"
+
+GUIDANCE = (
+    "For substantive project work, proactively consider local DSH without requiring the user to name it. "
+    "Routing: answer pure questions and 1-2 line tiny edits directly. "
+    "For multi-file reading or edits, bug hunting, refactoring, running tests, builds or code reviews, "
+    "default to calling dsh_ready with this cwd and scope first, then dsh_delegate; still respect explicit "
+    "user opt-outs, data boundaries, permissions and spending limits. "
+    "If dsh_delegate exists, check dsh_ready, delegate concrete goals, use continue_from only for a clear "
+    "follow-up, then dsh_follow until terminal. Inspect outputs and verify before reporting. "
+    "Never repeat uncertain work or raise permissions. Otherwise use dsh-delegate skill and available "
+    "scoped tools. Never guess a missing binding."
+)
+
+ONBOARD = (
+    " First-run setup: open the Antigravity DSH console, tab 实时配置 (Live Config), allow the currently "
+    "opened project directory, pick permission and mode presets plus the model weight queue, then save."
+)
+
+
+def needs_onboarding():
+    """Report whether DSH_HOME has no runtime config yet. Checks existence only, never content."""
+    try:
+        home = os.environ.get("DSH_HOME") or str(Path.home() / ".dsh")
+        return not (Path(home) / RUNTIME_CONFIG_NAME).exists()
+    except (OSError, RuntimeError, ValueError):
+        return False
 
 
 def handle(payload):
@@ -31,13 +60,10 @@ def handle(payload):
             and ntpath.isabs(cwd) and ntpath.splitdrive(cwd)[0]):
         return {"additional_context": "DSH: identity unavailable. Select an explicit task before continuing."}
     tag = scope_id(root, cwd)
-    return {"additional_context": (
-        f"DSH scope {tag}. Use this exact scope_id and current absolute cwd. "
-        "For substantive project work, proactively consider local DSH without requiring the user to name it. "
-        "Respect opt-outs, data boundaries and spending limits. If dsh_delegate exists, check dsh_ready, "
-        "delegate concrete goals, use continue_from only for a clear follow-up, then dsh_follow until terminal. "
-        "Inspect outputs and verify before reporting. Never repeat uncertain work or raise permissions. "
-        "Otherwise use dsh-delegate skill and available scoped tools. Never guess a missing binding.")}
+    text = f"DSH scope {tag}. Use this exact scope_id and current absolute cwd. " + GUIDANCE
+    if event == "SessionStart" and needs_onboarding():
+        text += ONBOARD
+    return {"additional_context": text}
 
 
 if __name__ == "__main__":
