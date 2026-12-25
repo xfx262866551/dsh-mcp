@@ -493,21 +493,21 @@ class StreamBudgetTests(unittest.TestCase):
 
     def test_stream_budget_table(self):
         cases = [
-            ("no cache triggers as before", dict(inputTokens=21, outputTokens=4, totalTokens=25), 10, False),
-            ("real ptc cache does not abort", dict(inputTokens=8000, outputTokens=1400,
-                                                   cacheReadTokens=25216, totalTokens=34616), 25000, True),
-            ("high non-cache still aborts", dict(inputTokens=20000, outputTokens=6000,
-                                                 cacheReadTokens=30000, totalTokens=56000), 25000, False),
-            ("cache above total is safe", dict(inputTokens=21, outputTokens=4, cacheReadTokens=500,
-                                               totalTokens=25), 20, False),
+            ("no cache triggers soft budget warning", dict(inputTokens=21, outputTokens=4, totalTokens=25), 10, True),
+            ("real ptc cache does not trigger", dict(inputTokens=8000, outputTokens=1400,
+                                                     cacheReadTokens=25216, totalTokens=34616), 25000, False),
+            ("high non-cache still triggers soft budget warning", dict(inputTokens=20000, outputTokens=6000,
+                                                                       cacheReadTokens=30000, totalTokens=56000), 25000, True),
+            ("cache above total still triggers soft budget warning", dict(inputTokens=21, outputTokens=4,
+                                                                          cacheReadTokens=500, totalTokens=25), 20, True),
         ]
-        for label, usage, budget, expected_ok in cases:
+        for label, usage, budget, expected_exceeded in cases:
             result = self.run_usage(usage, budget)
-            self.assertEqual(result["ok"], expected_ok, label)
+            self.assertEqual(result["ok"], True, label)
+            self.assertEqual(result["reason"], "completed", label)
+            self.assertEqual(result["budget_exceeded"], expected_exceeded, label)
             self.assertEqual(result["total_usage"]["totalTokens"], usage["totalTokens"], label)
             self.assertEqual(result["total_usage"]["cacheReadTokens"], usage.get("cacheReadTokens"), label)
-            if not expected_ok:
-                self.assertEqual(result["reason"], "token_budget", label)
 
 
 if __name__ == "__main__":

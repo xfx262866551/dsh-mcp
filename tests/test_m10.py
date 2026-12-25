@@ -95,7 +95,7 @@ print(json.dumps(dict(type='final',reason=dict(kind='completed'),sessionId=sid,t
     def test_policy_and_failed_verification(self):
         with connect(self.cmd,self.root,self.env) as rpc:
             call=caller(rpc)
-            for bad in (dict(write=True),dict(parallel_goals=["x","y","z"]),dict(token_budget=0),
+            for bad in (dict(write=True),dict(parallel_goals=["x","y","z"]),dict(token_budget=-1),
                         dict(wait_seconds=-1),dict(max_repairs=1),dict(strategy="unsupported"),
                         dict(parallel_goals=["dup","dup"]),dict(scope_id="bad")):
                 res=call("dsh_delegate",goal="check",**dict(self.sel,**bad))

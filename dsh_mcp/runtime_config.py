@@ -22,8 +22,14 @@ ALLOWED_KEYS = frozenset({
     "agent_preset",
     "session_mode",
     "context_compact_mode",
+    "read_token_budget",
+    "write_token_budget",
     "queue",
 })
+DEFAULT_READ_TOKEN_BUDGET = 100000
+DEFAULT_WRITE_TOKEN_BUDGET = 300000
+MIN_TOKEN_BUDGET = 1000
+MAX_TOKEN_BUDGET = 10000000
 QUEUE_KEYS = frozenset({
     "provider",
     "model",
@@ -79,6 +85,8 @@ def defaults(rules) -> dict:
         "agent_preset": "",
         "session_mode": rules.memory_isolation,
         "context_compact_mode": rules.context_compact_mode,
+        "read_token_budget": DEFAULT_READ_TOKEN_BUDGET,
+        "write_token_budget": DEFAULT_WRITE_TOKEN_BUDGET,
         "queue": [],
     }
 
@@ -96,6 +104,8 @@ def validate(raw, rules=None) -> dict:
         "agent_preset": "",
         "session_mode": "compat",
         "context_compact_mode": "off",
+        "read_token_budget": DEFAULT_READ_TOKEN_BUDGET,
+        "write_token_budget": DEFAULT_WRITE_TOKEN_BUDGET,
         "queue": [],
     }
     perm = raw.get("permission_mode", base["permission_mode"])
@@ -116,6 +126,12 @@ def validate(raw, rules=None) -> dict:
     compact = raw.get("context_compact_mode", base["context_compact_mode"])
     if not isinstance(compact, str) or compact not in COMPACT_MODES:
         raise ValueError("Invalid context_compact_mode")
+    read_budget = raw.get("read_token_budget", base["read_token_budget"])
+    if type(read_budget) is not int or not MIN_TOKEN_BUDGET <= read_budget <= MAX_TOKEN_BUDGET:
+        raise ValueError("read_token_budget must be an integer between 1000 and 10000000")
+    write_budget = raw.get("write_token_budget", base["write_token_budget"])
+    if type(write_budget) is not int or not MIN_TOKEN_BUDGET <= write_budget <= MAX_TOKEN_BUDGET:
+        raise ValueError("write_token_budget must be an integer between 1000 and 10000000")
     queue_raw = raw.get("queue", base["queue"])
     if not isinstance(queue_raw, list) or len(queue_raw) > MAX_QUEUE:
         raise ValueError("queue must be a list of up to 64 entries")
@@ -159,6 +175,8 @@ def validate(raw, rules=None) -> dict:
         "agent_preset": agent_preset.strip(),
         "session_mode": session_mode,
         "context_compact_mode": compact,
+        "read_token_budget": read_budget,
+        "write_token_budget": write_budget,
         "queue": queue,
     }
 
@@ -344,6 +362,8 @@ def snapshot(home, rules, discovered_providers: list[dict], default_cfg: dict, c
         "agent_presets": meta["agent_presets"],
         "session_mode": cfg.get("session_mode") or rules.memory_isolation,
         "context_compact_mode": cfg.get("context_compact_mode") or rules.context_compact_mode,
+        "read_token_budget": cfg.get("read_token_budget", DEFAULT_READ_TOKEN_BUDGET),
+        "write_token_budget": cfg.get("write_token_budget", DEFAULT_WRITE_TOKEN_BUDGET),
         "active_primary": (
             {"provider": active_p, "model": active_m, "reasoningEffort": active_e}
             if active_p else {}

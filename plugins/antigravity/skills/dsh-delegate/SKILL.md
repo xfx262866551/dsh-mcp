@@ -30,9 +30,10 @@ You own the plan, acceptance criteria and final answer. For a substantial coding
 ### M2 execution and verification
 Check dsh_list_models for allowed permission_modes, providers, desktop availability and verify_suites. Use a trusted absolute project root. A policy denial is terminal: do not route around it, change the policy or retry at higher privilege. Only request desktop control or plugin management when explicitly authorized and allowed locally.
 
-- Pass token_budget as a soft per-job cap (0 means unlimited). Use depends_on with the prerequisite job IDs in this scope. A dependency failure blocks execution.
+- Pass token_budget as a soft per-job cap. Omit it or pass 0 to use the live config default (read_token_budget 100000 per read goal, write_token_budget 300000 for writes; parallel reads default to count x read_token_budget). An explicit positive value is used as-is. Use depends_on with the prerequisite job IDs in this scope. A dependency failure blocks execution.
 - Request verify_files as paths relative to cwd. For read-only inspection use file checks only. Only request a named suite when allowed locally, explicitly authorized and already operating in danger-full-access with approval_policy=never. Never escalate merely to run tests.
 - While polling, summarize status, progress.phase, last_tool, steps, silent_sec, prerequisites and budget. Treat usage_status=unknown or a missing value as unknown, partial as reported subtotal only. Do not claim zero usage when a provider did not report. A soft budget cannot stop an unreported step.
+- A job that crosses the soft budget but already emitted completed final text reports status=completed with budget_exceeded=true: treat it as a warning to review, not a failure. A mid-flight overrun without completed final text fails with reason=token_budget.
 - Report completion only after checking status, result.ok, verification, and any verification_ok or checks saved after restart. Explain failed, skipped and unrequested checks separately. Do not include raw diagnostics, credentials, command output or workspace secrets in the summary.
 
 ### Scoped tools (scope_id in the tool schema)

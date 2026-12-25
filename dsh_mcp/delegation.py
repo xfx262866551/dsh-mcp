@@ -62,6 +62,8 @@ def ready(b, cwd, tag):
         worktree=bool(b.POLICY.worktree_root),
         native_inventory=b._EXTENDED,
         compaction=rt["context_compact_mode"],
+        read_token_budget=rt.get("read_token_budget", runtime_config.DEFAULT_READ_TOKEN_BUDGET),
+        write_token_budget=rt.get("write_token_budget", runtime_config.DEFAULT_WRITE_TOKEN_BUDGET),
     )
     if not has_models:
         info["reason"] = "no_allowed_provider"
@@ -121,6 +123,7 @@ def job_summary(b, row, tag):
                 truncated=len(text)>6000, turns=result.get("turns"), possibly_stalled=snap.get("possibly_stalled",False),
                 budget=row["budget"], tokens=policy.budget_tokens(progress.get("usage")),
                 usage_status=progress.get("usage_status"), routing=snap.get("routing"),
+                budget_exceeded=bool(snap.get("budget_exceeded")),
                 model=attempts[-1].get("model") if attempts else None,
                 attempts=len(attempts), compact_hint=bool(result.get("compact_hint") or result.get("handoff_hint")),
                 repair_stop=(snap.get("repair") or {}).get("stop"))
@@ -172,8 +175,18 @@ def submit(b, cwd, tag, goal, parallel, previous, request_id, write, files, budg
     goals = [goal.strip()] + [item.strip() for item in parallel]
     count = len(goals)
     if (count>b._LIMIT or not all(0<len(g)<=32000 for g in goals) or len(set(goals))!=count
-            or mode not in ("auto","default","economy") or not count<=budget<=10**9
+            or mode not in ("auto","default","economy") or budget<0
             or len(request_id)>120 or len(files)>100 or repairs<0):
+        return fail("invalid_plan")
+    rt_cfg, _rt_status = runtime_config.load(b.DSH_HOME, b.POLICY)
+    if budget == 0:
+        if write:
+            budget = int(rt_cfg.get("write_token_budget") or runtime_config.DEFAULT_WRITE_TOKEN_BUDGET)
+        else:
+            read_default = int(rt_cfg.get("read_token_budget") or runtime_config.DEFAULT_READ_TOKEN_BUDGET)
+            # Each parallel read gets its own configured default budget.
+            budget = read_default * count if count > 1 else read_default
+    if not count<=budget<=10**9:
         return fail("invalid_plan")
     if parallel and (write or files or previous or repairs):
         return fail("parallel_requires_independent_reads")
@@ -196,7 +209,6 @@ def submit(b, cwd, tag, goal, parallel, previous, request_id, write, files, budg
                                    and bool(pricing.load(b.DSH_HOME).prices))
     # Authorize at most one same-provider retry for independent reads. The
     # executor still decides whether a failure is transient and resumable.
-    rt_cfg, _rt_status = runtime_config.load(b.DSH_HOME, b.POLICY)
     write_perm = "danger-full-access" if (write and rt_cfg.get("superagent")) else "workspace-write"
     retry_read = not write and not previous
     accepted = []
@@ -231,13 +243,15 @@ def register(b):
     @b.mcp.tool()
     async def dsh_delegate(goal: str, cwd: str, scope_id: str, parallel_goals: list[str] | None=None,
                            continue_from: str="", request_id: str="", write: bool=False,
-                           verify_files: list[str] | None=None, token_budget: int=30000,
+                           verify_files: list[str] | None=None, token_budget: int=0,
                            strategy: str="auto", max_repairs: int=0, wait_seconds: int=5) -> str:
         """Delegate a concrete project goal without a task ID. Pass current hook scope and absolute cwd.
         Add up to two independent read-only goals to run concurrently. For the same task pass its latest
         completed job_id as continue_from. Identical requests reuse jobs. A fresh request_id starts distinct
         work. Use write only for authorized project edits. verify_files checks relative files. Soft budget
-        shared across jobs. auto favors priced reads, default for edits. Follow pending runs with dsh_follow."""
+        shared across jobs; 0 uses the live config default (write_token_budget for writes, read_token_budget
+        per read goal for parallel reads). auto favors priced reads, default for edits. Follow pending runs
+        with dsh_follow."""
         if not 0 <= wait_seconds <= 20:
             return encode(fail("invalid_wait"))
         try:

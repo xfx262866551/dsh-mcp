@@ -1,14 +1,16 @@
 from http.client import HTTPConnection
+import inspect
 import importlib.util
 import json
 import os
 from pathlib import Path
+import sys
 import tempfile
 import threading
 import unittest
 from unittest.mock import patch
 
-from dsh_mcp import dashboard as dash, delegation, runtime_config, server as srv
+from dsh_mcp import dashboard as dash, delegation, runtime_config, scheduler, scope, server as srv
 from dsh_mcp import dashboard_ui, panel_ui
 from dsh_mcp.policy import Policy
 from ops import release
@@ -75,6 +77,41 @@ class RuntimeConfigTests(unittest.TestCase):
             runtime_config.validate({"queue": [{"provider": "my", "model": fake_secret, "weight": 10}]})
         with self.assertRaises(ValueError):
             runtime_config.validate({"queue": [{"provider": "my", "model": "m", "weight": 0}]})
+
+    def test_token_budget_defaults_validation_and_snapshot(self):
+        defaults = runtime_config.defaults(self.rules)
+        self.assertEqual(defaults["read_token_budget"], 100000)
+        self.assertEqual(defaults["write_token_budget"], 300000)
+        cfg, status = runtime_config.load(self.home, self.rules)
+        self.assertEqual(status, "default")
+        self.assertEqual((cfg["read_token_budget"], cfg["write_token_budget"]), (100000, 300000))
+        self.assertIn("read_token_budget", runtime_config.ALLOWED_KEYS)
+        self.assertIn("write_token_budget", runtime_config.ALLOWED_KEYS)
+        for bad in (999, 10000001, "100000", 1000.0, True, None):
+            for key in ("read_token_budget", "write_token_budget"):
+                with self.assertRaises(ValueError, msg=key):
+                    runtime_config.validate({key: bad})
+        bounds = runtime_config.validate({"read_token_budget": 1000, "write_token_budget": 10000000})
+        self.assertEqual((bounds["read_token_budget"], bounds["write_token_budget"]), (1000, 10000000))
+        snap = runtime_config.snapshot(self.home, self.rules, [], {})
+        self.assertEqual(snap["read_token_budget"], 100000)
+        self.assertEqual(snap["write_token_budget"], 300000)
+
+    def test_legacy_config_without_budget_keys_loads_defaults(self):
+        legacy = {
+            "permission_mode": "read-only",
+            "superagent": False,
+            "follow_host_cwd": False,
+            "agent_preset": "",
+            "session_mode": "compat",
+            "context_compact_mode": "off",
+            "queue": [],
+        }
+        (self.home / runtime_config.FILENAME).write_text(json.dumps(legacy), encoding="utf8")
+        cfg, status = runtime_config.load(self.home, self.rules)
+        self.assertEqual(status, "configured")
+        self.assertEqual(cfg["read_token_budget"], 100000)
+        self.assertEqual(cfg["write_token_budget"], 300000)
 
     def test_dashboard_config_endpoints_auth_and_save(self):
         rules = self.rules
@@ -152,6 +189,211 @@ class BuildCandidatesM11Tests(unittest.TestCase):
             self.assertEqual(primary["provider"], "my")
             self.assertEqual(primary["model"], "m-a")
             self.assertEqual([c["model"] for c in pool], ["m-a", "m-b"])
+
+
+class DelegationBudgetTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.home = self.root / "home"
+        self.home.mkdir()
+        self.rules = Policy((self.root,), maximum="workspace-write", providers=("my",))
+        runtime_config.save(self.home, {"read_token_budget": 4000, "write_token_budget": 6000}, self.rules)
+        self.tag = scope.scope_id("chat", str(self.root))
+
+    def make_bridge(self):
+        calls = []
+        class Caps:
+            @staticmethod
+            def plan(*args, **kwargs):
+                return {"plugins": [], "revision": "offline"}
+        class Mcp:
+            def __init__(self):
+                self.tools = {}
+            def tool(self):
+                def register(fn):
+                    self.tools[fn.__name__] = fn
+                    return fn
+                return register
+        class Bridge:
+            _LIMIT = 3
+            _EXTENDED = False
+            DSH_HOME = self.home
+            POLICY = self.rules
+            caps = Caps()
+            mcp = Mcp()
+            def _preflight(self):
+                pass
+            def dsh_list_models(self):
+                return json.dumps({
+                    "providers": [{"provider": "my", "models": [{"id": "m1"}]}],
+                    "default_model": {},
+                    "cooling_down": [],
+                })
+            def dsh_start_task(self, task, scope_id, cwd, intent, task_id, permission_mode,
+                               token_budget, verify_files, max_repairs, auto_fallback, max_fallbacks):
+                pass
+            def _submit(self, options, asynchronous, expected_job=None, delegation=None):
+                calls.append(dict(options))
+                return {"job_id": "job-%d" % len(calls)}
+        return Bridge(), calls
+
+    def test_ready_and_delegate_defaults_from_live_config(self):
+        bridge, calls = self.make_bridge()
+        info = delegation.ready(bridge, str(self.root), self.tag)
+        self.assertTrue(info.get("ok"), info)
+        self.assertEqual(info["read_token_budget"], 4000)
+        self.assertEqual(info["write_token_budget"], 6000)
+        result = delegation.submit(bridge, str(self.root), self.tag, "read one", [], "", "",
+                                   False, [], 0, "default", 0)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual([c["token_budget"] for c in calls], [4000])
+        calls.clear()
+        result = delegation.submit(bridge, str(self.root), self.tag, "read one",
+                                   ["read two", "read three"], "", "", False, [], 0, "default", 0)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual([c["token_budget"] for c in calls], [4000, 4000, 4000])
+        self.assertEqual(sum(c["token_budget"] for c in calls), 12000)
+        calls.clear()
+        result = delegation.submit(bridge, str(self.root), self.tag, "write one", [], "", "",
+                                   True, [], 0, "default", 0)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual([c["token_budget"] for c in calls], [6000])
+        calls.clear()
+        result = delegation.submit(bridge, str(self.root), self.tag, "explicit read", [], "",
+                                   "request-explicit", False, [], 12345, "default", 0)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual([c["token_budget"] for c in calls], [12345])
+        negative = delegation.submit(bridge, str(self.root), self.tag, "negative", [], "", "",
+                                     False, [], -1, "default", 0)
+        self.assertEqual(negative["reason"], "invalid_plan")
+        delegation.register(bridge)
+        fn = bridge.mcp.tools["dsh_delegate"]
+        self.assertEqual(inspect.signature(fn).parameters["token_budget"].default, 0)
+
+    def test_job_summary_includes_budget_exceeded(self):
+        class SummaryBridge:
+            _ACTIVE = ("running", "queued")
+            @staticmethod
+            def _plain_task_id(row):
+                return row["task_id"]
+            @staticmethod
+            def dsh_get_task(job_id, scope_id="", task_id=""):
+                return json.dumps({
+                    "status": "completed",
+                    "reason": "completed",
+                    "result": {"text": "done"},
+                    "progress": {},
+                    "budget_exceeded": True,
+                })
+        summary = delegation.job_summary(
+            SummaryBridge(),
+            {"job_id": "j1", "task_id": "t1", "budget": 1000, "delegation": {"index": 0}},
+            self.tag,
+        )
+        self.assertTrue(summary["budget_exceeded"])
+
+
+class SoftBudgetTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.policy = Policy((self.root,), maximum="danger-full-access")
+        for name, value in dict(
+            POLICY=self.policy,
+            DSH_HOME=self.root / "home",
+            DESKTOP_PATCH=self.root / "absent.yml",
+            FALLBACKS_FILE=self.root / "absent.json",
+            _STORE=self.root / "state",
+            _COOLDOWN={},
+        ).items():
+            self.enterContext(patch.object(srv, name, value))
+        self.enterContext(patch.object(srv, "_preflight"))
+        self.enterContext(patch.object(srv, "_load_desktop_model_entries", return_value=([], {})))
+
+    def run_script(self, body, budget):
+        script = self.root / "fake.py"
+        script.write_text(body, encoding="utf8")
+        with patch.object(srv, "_resolve_node", return_value=sys.executable), \
+             patch.object(srv, "DSH_CLI_JS", script):
+            return json.loads(srv.dsh_run("x", cwd=str(self.root), temporary=True,
+                                          token_budget=budget))
+
+    def test_soft_budget_completion_keeps_final_text_and_warns(self):
+        body = (
+            "import json,sys,time\n"
+            "sys.stdin.read()\n"
+            "print(json.dumps(dict(type='session', sessionId='soft-session')), flush=True)\n"
+            "print(json.dumps(dict(type='status', phase='step_end', "
+            "usage=dict(inputTokens=21, outputTokens=4))), flush=True)\n"
+            "print(json.dumps(dict(type='final', reason=dict(kind='completed'), "
+            "sessionId='soft-session', text='final answer')), flush=True)\n"
+            "time.sleep(0.3)\n"
+        )
+        result = self.run_script(body, 10)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["reason"], "completed")
+        self.assertTrue(result["budget_exceeded"])
+        self.assertEqual(result["text"], "final answer")
+        self.assertEqual(result["total_usage"]["totalTokens"], 25)
+        snap = json.loads(srv.dsh_get_task(result["job_id"], scope_id="", task_id=""))
+        self.assertEqual(snap["status"], "completed")
+        self.assertEqual(snap["reason"], "completed")
+        self.assertTrue(snap["budget_exceeded"])
+        self.assertTrue(snap["result"]["budget_exceeded"])
+
+    def test_midflight_budget_overrun_without_final_fails(self):
+        body = (
+            "import json,sys,time\n"
+            "sys.stdin.read()\n"
+            "print(json.dumps(dict(type='session', sessionId='mid-session')), flush=True)\n"
+            "print(json.dumps(dict(type='status', phase='step_end', "
+            "usage=dict(inputTokens=21, outputTokens=4))), flush=True)\n"
+            "time.sleep(12)\n"
+        )
+        result = self.run_script(body, 10)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["reason"], "token_budget")
+        self.assertFalse(result["budget_exceeded"])
+        self.assertEqual(result["total_usage"]["totalTokens"], 25)
+        snap = json.loads(srv.dsh_get_task(result["job_id"], scope_id="", task_id=""))
+        self.assertEqual(snap["status"], "failed")
+        self.assertEqual(snap["reason"], "token_budget")
+        self.assertFalse(snap["budget_exceeded"])
+
+
+class UiBudgetTests(unittest.TestCase):
+    def test_budget_inputs_amber_badge_and_panel_no_fetch(self):
+        page = dashboard_ui.PAGE
+        panel = panel_ui.render(False)
+        card = panel_ui.render(True)
+        for html in (page, panel, card):
+            self.assertIn('id="cfgReadBudget"', html)
+            self.assertIn('id="cfgWriteBudget"', html)
+            self.assertIn('min="1000"', html)
+            self.assertIn('max="10000000"', html)
+            self.assertIn("已完成（超预算）", html)
+            self.assertIn("budget_exceeded", html)
+            self.assertIn("read_token_budget", html)
+            self.assertIn("write_token_budget", html)
+        for source in (page, panel_ui.BRIDGE):
+            self.assertIn("cfgReadBudget", source)
+            self.assertIn("cfgWriteBudget", source)
+        self.assertNotIn("fetch(", panel)
+        self.assertNotIn("fetch(", card)
+        panel_source = (ROOT / "dsh_mcp" / "panel_ui.py").read_text(encoding="utf8")
+        self.assertNotIn("fetch(", panel_source)
+
+    def test_dashboard_projection_exposes_budget_exceeded(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        store = root / "store"
+        with scheduler.journal(store) as db:
+            scheduler._save(db, dict(
+                job_id="j1", task_id="t1", cwd=str(root), progress=dict(usage={}),
+                started_at=1, finished_at=2, status="completed", budget=1000,
+                budget_exceeded=True,
+            ))
+        rows = dash.snapshot(store, Policy((root,), maximum="workspace-write"))["jobs"]
+        self.assertEqual(len(rows), 1)
+        self.assertTrue(rows[0]["budget_exceeded"])
 
 
 class OnboardingGuidanceTests(unittest.TestCase):

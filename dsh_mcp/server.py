@@ -512,13 +512,18 @@ def _run_once(
             on_proc(proc)
 
         stdout,stderr,stopped = _stream(proc,task,timeout_sec,provider,model)
-        if stopped:
+        soft_budget = bool(
+            stopped == "token_budget"
+            and not (getattr(_LOCAL, "job", None) or {}).get("repair")
+            and _completed_final_text(stdout)
+        )
+        if stopped and not soft_budget:
             parsed = _parse_dsh_jsonl(stdout)
             return {**parsed,"ok":False,"reason":stopped,"error":stopped,
                     "elapsed_sec":round(time.monotonic()-started,2),"model_used":model_used}
 
         parsed = _parse_dsh_jsonl(stdout or "")
-        ok = proc.returncode == 0 and parsed["reason"] == "completed"
+        ok = (soft_budget or proc.returncode == 0) and parsed["reason"] == "completed"
         result: dict[str, Any] = {
             "ok": ok,
             "return_code": proc.returncode,
@@ -536,6 +541,8 @@ def _run_once(
             "tools_used": parsed["tools_used"],
             "text": parsed["text"],
         }
+        if soft_budget:
+            result.update(ok=True, reason="completed", budget_exceeded=True)
         if parsed["error"]:
             result["error"] = parsed["error"]
         diag = (stderr or "").strip()
@@ -1159,6 +1166,7 @@ def _stream(proc, task, timeout, provider, model):
     lines, errors = [], deque(maxlen=16)
     stop = threading.Event()
     failure = []
+    final_done = threading.Event()
     def read_events():
         try:
             for line in proc.stdout:
@@ -1173,6 +1181,12 @@ def _stream(proc, task, timeout, provider, model):
                     lines.append(line)
                 elif kind=="tool_call":
                     lines.append(json.dumps({"type":kind,"tool":event.get("tool")})+"\n")
+                if kind=="final":
+                    final_reason=event.get("reason")
+                    final_text=event.get("text")
+                    if (isinstance(final_reason,dict) and final_reason.get("kind")=="completed"
+                            and isinstance(final_text,str) and final_text.strip()):
+                        final_done.set()
                 if kind=="text" and time.time()-progress.get("last_event",0)<2:
                     continue
                 progress["last_event"]=time.time()
@@ -1230,6 +1244,12 @@ def _stream(proc, task, timeout, provider, model):
             if stop.is_set() or time.monotonic()>=deadline or job["cancelled"]():
                 if not failure:
                     failure.append("timeout" if time.monotonic()>=deadline else "cancelled")
+                if failure and failure[0]=="token_budget" and not job.get("repair") and not final_done.is_set():
+                    # Grace window: the model may already have flushed a terminal final
+                    # event right after the over-budget step_end line.
+                    grace=time.monotonic()+1.0
+                    while proc.poll() is None and not final_done.is_set() and time.monotonic()<grace:
+                        time.sleep(.02)
                 _kill_process_tree(proc)
                 break
             stop.wait(.2)
@@ -1242,6 +1262,26 @@ def _stream(proc, task, timeout, provider, model):
         if any(t.is_alive() for t in threads):
             failure.append("pipe_timeout")
     return "".join(lines),"".join(errors),failure[0] if failure else ""
+
+
+def _completed_final_text(stdout):
+    """True when the stream already contains a completed final event with non-empty text."""
+    for line in (stdout or "").splitlines():
+        line=line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            event=json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(event,dict) or event.get("type")!="final":
+            continue
+        reason=event.get("reason")
+        text=event.get("text")
+        if (isinstance(reason,dict) and reason.get("kind")=="completed"
+                and isinstance(text,str) and text.strip()):
+            return True
+    return False
 
 
 def _submit(options, asynchronous, *, expected_job=None, delegation=None):
@@ -1532,6 +1572,7 @@ def _submit(options, asynchronous, *, expected_job=None, delegation=None):
         result["total_usage"]=progress["usage"]
         result["usage_status"]=progress["usage_status"]
         result["budget"]=budget
+        result["budget_exceeded"]=bool(result.get("budget_exceeded"))
         result["depends_on"]=dependencies
         result["unreported_steps"]=progress["unreported_steps"]
         ctx_value=result.get("context")
@@ -1549,7 +1590,8 @@ def _submit(options, asynchronous, *, expected_job=None, delegation=None):
                 if result.get("review"):
                     result["review"]["can_apply"]=False
             state="cancelled" if result.get("reason")=="cancelled" else ("completed" if result.get("ok") else "failed")
-            final.update(status=state,finished_at=time.time(),progress=progress,reason=result.get("reason"),child=None)
+            final.update(status=state,finished_at=time.time(),progress=progress,reason=result.get("reason"),child=None,
+                         budget_exceeded=bool(result.get("budget_exceeded")))
             if result.get("repair"):
                 if state=="cancelled":
                     result["repair"]["stop"]="cancelled"

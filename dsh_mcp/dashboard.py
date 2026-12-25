@@ -100,6 +100,7 @@ def snapshot(store, rules, task="", folder=None, tag="", *, plugin=False, job=""
                             at=int(row["started_at"]), end=int(row.get("finished_at") or 0),
                             total=number(usage.get("totalTokens")), net=number(policy.budget_tokens(usage)),
                             partial=bool(progress.get("unreported_steps")), budget=number(row.get("budget")),
+                            budget_exceeded=bool(row.get("budget_exceeded")),
                             steps=number(progress.get("steps")), tools=number(progress.get("tool_calls")),
                             context=number((progress.get("context") or {}).get("tokens")))
             else:

@@ -55,6 +55,8 @@ dialog::backdrop{background:#11233a55}dialog h2{font-size:20px;overflow-wrap:any
 <label>DSH 模式预设 <select id="cfgPreset"><option value="">跟随 DSH 默认</option></select></label>
 <label>会话模式 <select id="cfgSession"><option value="compat">兼容 (compat)</option><option value="strict">严格隔离 (strict)</option></select></label>
 <label>上下文压缩 <select id="cfgCompact"><option value="off">关闭 (off)</option><option value="hint">仅提示 (hint)</option><option value="require">达阈值需摘要 (require)</option><option value="auto">自动摘要 (auto)</option></select></label>
+<label>默认只读预算 (token) <input type="number" id="cfgReadBudget" min="1000" max="10000000" step="1000" style="width:130px"></label>
+<label>默认写入预算 (token) <input type="number" id="cfgWriteBudget" min="1000" max="10000000" step="1000" style="width:130px"></label>
 </div>
 <label style="display:block;margin:12px 0 6px"><input type="checkbox" id="cfgFollowCwd"> 自动放行当前打开的项目目录（反重力开哪个项目就放行哪个，免手填 roots）</label>
 <label id="cfgRootsWrap" style="display:block;margin:6px 0 6px">高级白名单目录（roots，每行一个本地绝对路径，仅在关闭上方自动放行时生效）<textarea id="cfgRoots" rows="3" style="display:block;width:100%;margin-top:6px;font-family:monospace;padding:8px 10px;border-radius:7px;border:1px solid #dae1eb" placeholder="E:\Projects\MyApp"></textarea></label>
@@ -104,9 +106,9 @@ function listing(){
  $('#pageNo').textContent='第 '+(page+1)+' 页';
  $('thead').innerHTML='<tr>'+(sessions?['任务','项目','状态','轮次','上下文 Token','峰值','更新时间']:['任务','项目','状态','Token','工具调用','耗时','开始时间']).map(k=>'<th>'+k+'</th>').join('')+'</tr>';
  const body=$('tbody');body.replaceChildren();
- for(const r of rows){
-   const tr=body.insertRow(), c=colors[group(r.status)], duration=Math.max(0,(r.end||data.now)-r.at)+' 秒';
-   const values=[r.task,r.project,labels.get(r.status)||'未知',...(sessions?[fmt(r.turns),fmt(r.context),fmt(r.peak)]:[fmt(r.total)+(r.partial?'*':''),fmt(r.tools),duration]),date(r.at)];
+  for(const r of rows){
+    const tr=body.insertRow(), over=r.status==='completed'&&r.budget_exceeded, c=over?'#b45309':colors[group(r.status)], duration=Math.max(0,(r.end||data.now)-r.at)+' 秒';
+    const values=[r.task,r.project,over?'已完成（超预算）':(labels.get(r.status)||'未知'),...(sessions?[fmt(r.turns),fmt(r.context),fmt(r.peak)]:[fmt(r.total)+(r.partial?'*':''),fmt(r.tools),duration]),date(r.at)];
    tr.tabIndex=0;
    values.forEach((v,i)=>{const td=tr.insertCell();if(i===2)td.innerHTML='<span class="badge" style="color:'+c+';background:'+c+'14">'+v+'</span>';else td.textContent=v});
    tr.onclick=()=>{
@@ -167,8 +169,10 @@ async function loadConfig(){
    const ob=$('#cfgOnboard');if(ob)ob.hidden=cfgData.status!=='default';
    $('#cfgPerm').value=cfgData.config.permission_mode;
    $('#cfgSuper').checked=!!cfgData.superagent;
-   $('#cfgSession').value=cfgData.session_mode;
-   $('#cfgCompact').value=cfgData.context_compact_mode;
+    $('#cfgSession').value=cfgData.session_mode;
+    $('#cfgCompact').value=cfgData.context_compact_mode;
+    const rb=$('#cfgReadBudget');if(rb)rb.value=cfgData.read_token_budget??cfgData.config.read_token_budget??100000;
+    const wb=$('#cfgWriteBudget');if(wb)wb.value=cfgData.write_token_budget??cfgData.config.write_token_budget??300000;
    const ps=$('#cfgPreset');if(ps){ps.replaceChildren();ps.append(new Option('跟随 DSH 默认'+(cfgData.dsh_agent_preset?' ('+cfgData.dsh_agent_preset+')':''),''));for(const p of cfgData.agent_presets||[]){ps.append(new Option(p.label+' ('+p.id+')',p.id))}ps.value=cfgData.config.agent_preset||''}
    const fc=$('#cfgFollowCwd');if(fc){fc.checked=!!cfgData.follow_host_cwd;const rw=$('#cfgRootsWrap');if(rw)rw.hidden=fc.checked;fc.onchange=()=>{if(rw)rw.hidden=fc.checked}}
    const rt=$('#cfgRoots');if(rt&&Array.isArray(cfgData.policy_roots))rt.value=cfgData.policy_roots.join('\n');
@@ -193,9 +197,11 @@ async function saveConfig(){
  document.querySelectorAll('#cfgQueue tr').forEach(tr=>{
    queue.push({provider:tr.dataset.provider,model:tr.dataset.model,enabled:tr.querySelector('.qe').checked,weight:Math.max(1,Math.min(1000,parseInt(tr.querySelector('.qw').value,10)||100)),reasoningEffort:tr.querySelector('.qr').value.trim()});
  });
- const followHost=$('#cfgFollowCwd')?$('#cfgFollowCwd').checked:false;
- const roots=(!followHost&&$('#cfgRoots'))?$('#cfgRoots').value.split(/\r?\n/).map(s=>s.trim()).filter(Boolean):undefined;
- const body={permission_mode:$('#cfgPerm').value,superagent:$('#cfgSuper').checked,follow_host_cwd:followHost,agent_preset:$('#cfgPreset')?$('#cfgPreset').value:'',session_mode:$('#cfgSession').value,context_compact_mode:$('#cfgCompact').value,queue};
+  const followHost=$('#cfgFollowCwd')?$('#cfgFollowCwd').checked:false;
+  const roots=(!followHost&&$('#cfgRoots'))?$('#cfgRoots').value.split(/\r?\n/).map(s=>s.trim()).filter(Boolean):undefined;
+  const readBudget=Math.max(1000,Math.min(10000000,parseInt($('#cfgReadBudget')?.value,10)||100000));
+  const writeBudget=Math.max(1000,Math.min(10000000,parseInt($('#cfgWriteBudget')?.value,10)||300000));
+  const body={permission_mode:$('#cfgPerm').value,superagent:$('#cfgSuper').checked,follow_host_cwd:followHost,agent_preset:$('#cfgPreset')?$('#cfgPreset').value:'',session_mode:$('#cfgSession').value,context_compact_mode:$('#cfgCompact').value,read_token_budget:readBudget,write_token_budget:writeBudget,queue};
  if(roots&&roots.length)body.roots=roots;
  try{
    const res=await fetch('/config',{method:'POST',headers:{Authorization:'Bearer '+secret,'Content-Type':'application/json'},body:JSON.stringify(body)});

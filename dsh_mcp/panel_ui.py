@@ -92,7 +92,8 @@ async function tool(name,args){
 function showCard(r){
   const card=$('#card');card.hidden=false;
   if(!r){card.textContent='此任务暂无可见作业。';resize();return}
-  card.innerHTML='<div class="row"><strong>DSH · '+esc(r.task)+'</strong><b>'+esc(labels.get(r.status)||'未知')+'</b></div>'+
+  const over=r.status==='completed'&&r.budget_exceeded;
+  card.innerHTML='<div class="row"><strong>DSH · '+esc(r.task)+'</strong><b'+(over?' style="color:#b45309"':'')+'>'+esc(over?'已完成（超预算）':(labels.get(r.status)||'未知'))+'</b></div>'+
     '<p>'+fmt(r.steps)+' 步　'+fmt(r.tools)+' 次工具调用　'+fmt(r.total)+(r.partial?'*':'')+' Token</p>'+
     (r.budget&&r.net!=null?'<meter min="0" max="'+r.budget+'" value="'+r.net+'"></meter>':'')+
     '<small>更新于 '+clock(data.now)+'　耗时 '+Math.max(0,(r.end||data.now)-r.at)+' 秒</small>　<button>详情</button>';
@@ -151,6 +152,8 @@ function renderConfigRows(cfgData){
   $('#cfgSuper').checked=!!cfgData.superagent;
   $('#cfgSession').value=cfgData.session_mode;
   $('#cfgCompact').value=cfgData.context_compact_mode;
+  const rb=$('#cfgReadBudget');if(rb)rb.value=cfgData.read_token_budget??cfgData.config.read_token_budget??100000;
+  const wb=$('#cfgWriteBudget');if(wb)wb.value=cfgData.write_token_budget??cfgData.config.write_token_budget??300000;
   const ps=$('#cfgPreset');if(ps){ps.replaceChildren();ps.append(new Option('跟随 DSH 默认'+(cfgData.dsh_agent_preset?' ('+cfgData.dsh_agent_preset+')':''),''));for(const p of cfgData.agent_presets||[]){ps.append(new Option(p.label+' ('+p.id+')',p.id))}ps.value=cfgData.config.agent_preset||''}
   const fc=$('#cfgFollowCwd');if(fc){fc.checked=!!cfgData.follow_host_cwd;const rw=$('#cfgRootsWrap');if(rw)rw.hidden=fc.checked;fc.onchange=()=>{if(rw)rw.hidden=fc.checked}}
   const rt=$('#cfgRoots');if(rt&&Array.isArray(cfgData.policy_roots))rt.value=cfgData.policy_roots.join('\n');
@@ -188,7 +191,9 @@ async function saveConfig(){
   });
   const followHost=$('#cfgFollowCwd')?$('#cfgFollowCwd').checked:false;
   const roots=(!followHost&&$('#cfgRoots'))?$('#cfgRoots').value.split(/\r?\n/).map(s=>s.trim()).filter(Boolean):undefined;
-  const config={permission_mode:$('#cfgPerm').value,superagent:$('#cfgSuper').checked,follow_host_cwd:followHost,agent_preset:$('#cfgPreset')?$('#cfgPreset').value:'',session_mode:$('#cfgSession').value,context_compact_mode:$('#cfgCompact').value,queue};
+  const readBudget=Math.max(1000,Math.min(10000000,parseInt($('#cfgReadBudget')?.value,10)||100000));
+  const writeBudget=Math.max(1000,Math.min(10000000,parseInt($('#cfgWriteBudget')?.value,10)||300000));
+  const config={permission_mode:$('#cfgPerm').value,superagent:$('#cfgSuper').checked,follow_host_cwd:followHost,agent_preset:$('#cfgPreset')?$('#cfgPreset').value:'',session_mode:$('#cfgSession').value,context_compact_mode:$('#cfgCompact').value,read_token_budget:readBudget,write_token_budget:writeBudget,queue};
   if(roots&&roots.length)config.roots=roots;
   try{
     const res=await tool('dsh_runtime_config',{action:'save',config});
