@@ -1,0 +1,7 @@
+{
+  "currency": "USD",
+  "models": [
+    {"provider": "example", "model": "standard", "input_per_million": "3", "output_per_million": "12"},
+    {"provider": "example", "model": "light", "input_per_million": "1", "output_per_million": "4"}
+  ]
+}

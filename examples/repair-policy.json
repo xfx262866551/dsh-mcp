@@ -1,0 +1,7 @@
+{
+  "roots": ["E:\\Projects\\Example"],
+  "max_permission": "workspace-write",
+  "max_repairs": 2,
+  "repair_token_limit": 12000,
+  "verify_suites": []
+}

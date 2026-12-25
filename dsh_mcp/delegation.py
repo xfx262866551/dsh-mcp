@@ -1,0 +1,260 @@
+"""Scoped goal delegation. The host plans work, the existing queue executes it."""
+import asyncio
+import hashlib
+import inspect
+import json
+from pathlib import Path
+import re
+import time
+
+from . import policy, pricing, runtime_config, scope
+
+TOOLS = {"dsh_ready", "dsh_delegate", "dsh_follow"}
+
+
+def digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+
+
+def fail(reason, **extra):
+    return dict(ok=False, reason=reason, **extra)
+
+
+def encode(value):
+    return json.dumps(policy.clean(value), ensure_ascii=False)
+
+
+def project(b, cwd, tag):
+    b._preflight()
+    if not cwd or not scope.valid(tag, cwd) or not b.POLICY.contains(cwd) or not Path(cwd).is_dir():
+        raise policy.Denied("Select an authorized project with the current hook scope")
+    return str(Path(cwd).resolve())
+
+
+def ready(b, cwd, tag):
+    folder = project(b, cwd, tag)
+    catalog = json.loads(b.dsh_list_models())
+    if catalog.get("reason"):
+        return fail("configuration")
+    providers = catalog.get("providers", [])
+    cooling = {
+        (c["provider"], c["model"])
+        for c in (catalog.get("cooling_down") or [])
+        if isinstance(c, dict) and c.get("provider") and c.get("model")
+    }
+    rt = runtime_config.snapshot(b.DSH_HOME, b.POLICY, providers, catalog.get("default_model") or {}, cooldowns=cooling)
+    has_models = sum(len(p["models"]) for p in providers) > 0
+    info = dict(
+        ok=has_models,
+        maximum=b.POLICY.maximum,
+        effective_permission=rt["effective_permission"],
+        superagent=rt["superagent"],
+        isolation=rt["session_mode"],
+        session_mode=rt["session_mode"],
+        max_parallel=b._LIMIT,
+        default_model=catalog.get("default_model"),
+        active_primary=rt["active_primary"],
+        queue=rt["ordered_queue"],
+        runtime_config_status=rt["status"],
+        model_count=sum(len(p["models"]) for p in providers),
+        verification=list(b.POLICY.suites),
+        max_repairs=b.POLICY.max_repairs,
+        worktree=bool(b.POLICY.worktree_root),
+        native_inventory=b._EXTENDED,
+        compaction=rt["context_compact_mode"],
+    )
+    if not has_models:
+        info["reason"] = "no_allowed_provider"
+        return info
+    info["models"] = [{"provider": p["provider"], "model": m.get("id")}
+                      for p in providers for m in p["models"]][:32]
+    rates = pricing.load(b.DSH_HOME)
+    info["local_prices"] = bool(rates.prices)
+    if b._EXTENDED:
+        report = json.loads(b._inventory(cwd=folder))
+        if report.get("reason"):
+            return fail(report["reason"])
+        items = report["items"]
+        info["skills"] = [r["name"] for r in items if r["kind"] == "skill"][:64]
+        info["headless_plugins"] = [
+            {k: r.get(k) for k in ("name", "installed", "enabled", "authorized", "verified")}
+            for r in items if r["kind"] == "plugin" and r["source"] == "headless"][:32]
+        info["inventory_issues"] = report["issues"]
+        info["more_inventory"] = report["truncated"] or len(items) > 32
+    try:
+        b.caps.plan(b.DSH_HOME, b.POLICY, "read-only", [], [])
+    except policy.Denied:
+        info.update(ok=False, reason="headless_profile_requires_review",
+                    next="Review dsh_list_plugins and use authorized advanced tools. Never elevate automatically.")
+    return info
+
+
+def job_summary(b, row, tag):
+    jid = row["job_id"]
+    task = b._plain_task_id(row)
+    snap = json.loads(b.dsh_get_task(jid,scope_id=tag,task_id=task))
+    if "status" not in snap:
+        raise policy.Denied("Unavailable job")
+    result = snap.get("result") or {}
+    progress = snap.get("progress") or {}
+    state = snap["status"]
+    verified = snap.get("verification_ok")
+    text = str(result.get("text") or "")
+    reason = snap.get("reason")
+    if state in b._ACTIVE:
+        action = "wait"
+    elif state == "completed":
+        action = "review_result" if result else "inspect_artifacts"
+    elif state == "interrupted":
+        action = "inspect_before_confirmed_resume"
+    elif reason == "handoff_required":
+        action = "prepare_handoff"
+    elif reason == "verification_failed":
+        action = "review_checks"
+    else:
+        action = "stop_and_inspect"
+    attempts = result.get("attempts") or []
+    return dict(job_id=jid, task_id=task, index=row["delegation"]["index"], status=state,
+                phase=progress.get("phase"), steps=progress.get("steps"), reason=reason,
+                next=action, verification="passed" if verified else "failed" if verified is False else "not_run",
+                checks=snap.get("checks",[]), result_available=bool(result), text=text[:6000],
+                truncated=len(text)>6000, turns=result.get("turns"), possibly_stalled=snap.get("possibly_stalled",False),
+                budget=row["budget"], tokens=policy.budget_tokens(progress.get("usage")),
+                usage_status=progress.get("usage_status"), routing=snap.get("routing"),
+                model=attempts[-1].get("model") if attempts else None,
+                attempts=len(attempts), compact_hint=bool(result.get("compact_hint") or result.get("handoff_hint")),
+                repair_stop=(snap.get("repair") or {}).get("stop"))
+
+
+def status(b, tag, run):
+    if not scope.valid(tag) or not re.fullmatch(r"run_[a-f0-9]{32}", run):
+        return fail("unknown_run")
+    try:
+        b._preflight()
+    except Exception:
+        return fail("restart_required")
+    with b._journal() as db:
+        rows = [json.loads(raw) for raw, in db.execute(
+            """SELECT data FROM jobs WHERE json_extract(data,'$.delegation.run_id')=?
+               AND json_extract(data,'$.scope_id')=? ORDER BY json_extract(data,'$.delegation.index')""",
+            (run,tag))]
+    if not rows or not all(b.POLICY.accepts_row(r) for r in rows):
+        return fail("unknown_run")
+    jobs = [job_summary(b,row,tag) for row in rows]
+    count = rows[0]["delegation"]["count"]
+    pending = any(j["status"] in b._ACTIVE for j in jobs)
+    complete = len(rows)==count and all(j["status"]=="completed" for j in jobs)
+    known = sum(j["tokens"] or 0 for j in jobs)
+    return dict(ok=True,run_id=run,jobs=jobs,expected=count,pending=pending,
+                outcome="partial_submission" if len(rows)!=count else "running" if pending else
+                        "completed" if complete else "needs_review",
+                reported_non_cached_tokens=known if any(j["tokens"] is not None for j in jobs) else None,
+                usage_complete=len(rows)==count and all(j["usage_status"]=="reported" for j in jobs),
+                next="dsh_follow" if pending else "review_results_and_checks" if complete else "inspect_before_retry")
+
+
+async def follow(b, tag, run, seconds):
+    if not 0 <= seconds <= 20:
+        return fail("invalid_wait")
+    deadline = time.monotonic()+seconds
+    delay = .2
+    while True:
+        report = await asyncio.to_thread(status,b,tag,run)
+        left = deadline-time.monotonic()
+        if not report.get("pending") or left <= 0:
+            return report
+        await asyncio.sleep(min(left,delay))
+        delay = min(1.5,delay*1.6)
+
+
+def submit(b, cwd, tag, goal, parallel, previous, request_id, write, files, budget, mode, repairs):
+    folder = project(b,cwd,tag)
+    goals = [goal.strip()] + [item.strip() for item in parallel]
+    count = len(goals)
+    if (count>b._LIMIT or not all(0<len(g)<=32000 for g in goals) or len(set(goals))!=count
+            or mode not in ("auto","default","economy") or not count<=budget<=10**9
+            or len(request_id)>120 or len(files)>100 or repairs<0):
+        return fail("invalid_plan")
+    if parallel and (write or files or previous or repairs):
+        return fail("parallel_requires_independent_reads")
+    if repairs and not (write and files):
+        return fail("repairs_require_writable_checks")
+    if write and mode=="economy":
+        return fail("writes_use_default_model")
+    key = str(Path(folder)).casefold()
+    fingerprint = digest([goals,previous,write,files,budget,mode,repairs])
+    run = "run_"+digest([tag,key,("id",request_id) if request_id else ("plan",fingerprint)])[:32]
+    if previous:
+        with b._journal() as db:
+            prior = b._read(db,previous)
+        if (not prior or prior.get("scope_id")!=tag or prior["cwd"]!=folder
+                or not b.POLICY.accepts_row(prior) or not prior.get("delegation")
+                or not prior.get("session_id") or prior["status"]!="completed"):
+            return fail("select_completed_delegation")
+        task = b._plain_task_id(prior)
+    economy = mode=="economy" or (mode=="auto" and not write and not previous
+                                   and bool(pricing.load(b.DSH_HOME).prices))
+    # Authorize at most one same-provider retry for independent reads. The
+    # executor still decides whether a failure is transient and resumable.
+    rt_cfg, _rt_status = runtime_config.load(b.DSH_HOME, b.POLICY)
+    write_perm = "danger-full-access" if (write and rt_cfg.get("superagent")) else "workspace-write"
+    retry_read = not write and not previous
+    accepted = []
+    for i, instruction in enumerate(goals):
+        marker = dict(run_id=run,index=i,count=count,fingerprint=fingerprint)
+        options = dict(task=instruction,scope_id=tag,cwd=cwd,intent="continue" if previous else "new",
+                       task_id=task if previous else f"auto-{run[4:]}-{i+1}",
+                       permission_mode=write_perm if write else "read-only",
+                       token_budget=budget//count + int(i<budget%count),verify_files=files,
+                       max_repairs=repairs,auto_fallback=retry_read,max_fallbacks=1 if retry_read else 0)
+        if economy:
+            options.update(routing_mode="economy",expected_input_tokens=1024+len(instruction),
+                           expected_output_tokens=1024)
+        bound = inspect.signature(b.dsh_start_task).bind(**options)
+        bound.apply_defaults()
+        response = b._submit(dict(bound.arguments),True,expected_job=previous or None,delegation=marker)
+        if not response.get("job_id"):
+            return dict(response,run_id=run,accepted=accepted)
+        accepted.append(response["job_id"])
+    return dict(ok=True,run_id=run)
+
+
+def register(b):
+    @b.mcp.tool()
+    def dsh_ready(cwd: str, scope_id: str) -> str:
+        """Before delegating, discover local DSH capabilities, limits and plugin readiness. No model call."""
+        try:
+            return encode(ready(b,cwd,scope_id))
+        except Exception:
+            return encode(fail("check_project_policy_or_environment"))
+
+    @b.mcp.tool()
+    async def dsh_delegate(goal: str, cwd: str, scope_id: str, parallel_goals: list[str] | None=None,
+                           continue_from: str="", request_id: str="", write: bool=False,
+                           verify_files: list[str] | None=None, token_budget: int=30000,
+                           strategy: str="auto", max_repairs: int=0, wait_seconds: int=5) -> str:
+        """Delegate a concrete project goal without a task ID. Pass current hook scope and absolute cwd.
+        Add up to two independent read-only goals to run concurrently. For the same task pass its latest
+        completed job_id as continue_from. Identical requests reuse jobs. A fresh request_id starts distinct
+        work. Use write only for authorized project edits. verify_files checks relative files. Soft budget
+        shared across jobs. auto favors priced reads, default for edits. Follow pending runs with dsh_follow."""
+        if not 0 <= wait_seconds <= 20:
+            return encode(fail("invalid_wait"))
+        try:
+            reply = await asyncio.to_thread(submit,b,cwd,scope_id,goal,parallel_goals or [],
+                continue_from,request_id,write,verify_files or [],token_budget,strategy,max_repairs)
+            if not reply.get("ok"):
+                return encode(reply)
+            return encode(await follow(b,scope_id,reply["run_id"],wait_seconds))
+        except policy.Denied:
+            return encode(fail("policy_denied"))
+        except Exception:
+            return encode(fail("submission_uncertain",next="Inspect jobs. Never retry under a different ID."))
+
+    @b.mcp.tool()
+    async def dsh_follow(run_id: str, scope_id: str, wait_seconds: int=10) -> str:
+        """Wait 0-20 seconds for this run. Inspect each status, text and verification; ok means query succeeded."""
+        try:
+            return encode(await follow(b,scope_id,run_id,wait_seconds))
+        except Exception:
+            return encode(fail("inspection_failed"))

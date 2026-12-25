@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "dsh": {
+      "command": "C:\\Tools\\dsh-bridge\\Scripts\\dsh-mcp.exe",
+      "args": ["serve"],
+      "env": {
+        "DSH_MCP_ROOT": "C:\\Program Files\\DeepSeek Harness",
+        "DSH_MCP_NODE": "C:\\Program Files\\nodejs\\node.exe"
+      }
+    }
+  }
+}

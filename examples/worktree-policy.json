@@ -1,0 +1,5 @@
+{
+  "roots": ["E:\\Projects\\Example"],
+  "max_permission": "workspace-write",
+  "worktree_root": "E:\\DSH-Worktrees"
+}

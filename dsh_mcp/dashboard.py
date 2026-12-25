@@ -1,0 +1,306 @@
+"""Read-only local dashboard. Never start the executor or migrate its databases."""
+import argparse
+from contextlib import closing
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+from pathlib import Path
+import re
+import secrets
+import sqlite3
+import time
+import webbrowser
+
+from . import discovery, policy, runtime_config, scope
+from .dashboard_ui import PAGE
+
+LIMIT = 500
+
+
+def records(store, table, wanted="", tag="", job="", rank=False):
+    path = store / (table + ".sqlite")
+    if not path.exists():
+        return
+    if path.resolve() != path.absolute():
+        raise ValueError("linked database")
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
+        db.execute("PRAGMA query_only=ON")
+        db.execute("PRAGMA trusted_schema=OFF")
+        if table == "jobs":
+            # Rank before selecting the card, just like the queue's transactional check.
+            order = "json_extract(data,'$.started_at') DESC, rowid DESC"
+            position = ("row_number() OVER (PARTITION BY json_extract(data,'$.cwd'), "
+                        "json_extract(data,'$.task_id') ORDER BY " + order + ")") if rank else "1"
+            query = f"""SELECT data, pos FROM (
+                SELECT id, state, ts, data, {position} AS pos FROM jobs
+                WHERE (?='' OR json_extract(data,'$.task_id')=?)
+                  AND (?='' OR json_extract(data,'$.scope_id')=?)
+            ) WHERE (?='' OR id=?)
+            ORDER BY state IN ('queued','running','cancelling','draining') DESC, ts DESC, id DESC"""
+            for raw, pos in db.execute(query, (wanted,wanted,tag,tag,job,job)):
+                yield json.loads(raw), pos == 1
+        elif not job:
+            db.row_factory = sqlite3.Row
+            prefix = scope.prefix(tag) if tag else ""
+            query = """SELECT t.cwd,t.task_id,t.turns,t.updated,t.archived,c.context_tokens,c.peak_tokens
+                       FROM tasks t LEFT JOIN task_context c USING(cwd,task_id)
+                       WHERE (?='' OR t.task_id=?) AND substr(t.task_id,1,length(?))=?
+                       ORDER BY t.updated DESC,t.cwd,t.task_id"""
+            for row in db.execute(query, (wanted,wanted,prefix,prefix)):
+                yield dict(row), True
+
+
+def number(value):
+    return value if type(value) is int and 0 <= value < 2**53 else None
+
+
+def snapshot(store, rules, task="", folder=None, tag="", *, plugin=False, job="", controls=None, page=0):
+    if type(page) is not int or not 0 <= page <= 999999:
+        raise ValueError("invalid page")
+    strict = rules.memory_isolation == "strict"
+    if strict and not task:
+        raise policy.Denied("strict requires --task-id")
+    if plugin and not tag:
+        raise policy.Denied("missing scope")
+    if tag and not (folder and (scope.valid(tag) if plugin else task and scope.valid(tag, str(folder)))):
+        raise policy.Denied("invalid scope")
+    wanted = scope.key(tag, task) if tag and task else task
+    result = dict(jobs=[], tasks=[], strict=strict, now=int(time.time()), limit=LIMIT, page=page, more={})
+    for table in ("jobs", "tasks"):
+        skip = page * LIMIT
+        result["more"][table] = False
+        for row, latest in records(store, table, wanted, tag if plugin else "", job, bool(controls)):
+            key = row.get("task_id") or ""
+            if plugin:
+                if not key.startswith(scope.prefix(tag)) or Path(row["cwd"]).resolve() != folder:
+                    continue
+                if table == "jobs" and row.get("scope_id") != tag:
+                    continue
+                if job and (table != "jobs" or row.get("job_id") != job):
+                    continue
+            if task and (key != wanted or Path(row["cwd"]).resolve() != folder):
+                continue
+            if not rules.accepts_row(row):
+                continue
+            if skip:
+                skip -= 1
+                continue
+            if len(result[table]) == LIMIT:
+                result["more"][table] = True
+                break
+            name = key.split(":", 2)[-1] if key.startswith("ag1:") else key
+            item = dict(task=policy.scrub(name)[:100] or "临时任务",
+                        project=policy.scrub(Path(row["cwd"]).name)[:80],
+                        group=scope.folder_tag(row["cwd"])[:8])
+            if table == "jobs":
+                if controls:
+                    item["actions"] = controls(row) if latest else []
+                progress = row["progress"]
+                usage = progress.get("usage") or {}
+                item.update(id=policy.scrub(row["job_id"])[:64], status=row["status"],
+                            at=int(row["started_at"]), end=int(row.get("finished_at") or 0),
+                            total=number(usage.get("totalTokens")), net=number(policy.budget_tokens(usage)),
+                            partial=bool(progress.get("unreported_steps")), budget=number(row.get("budget")),
+                            steps=number(progress.get("steps")), tools=number(progress.get("tool_calls")),
+                            context=number((progress.get("context") or {}).get("tokens")))
+            else:
+                item.update(status="archived" if row["archived"] else "active", at=int(row["updated"]),
+                            turns=number(row["turns"]), context=number(row["context_tokens"]),
+                            peak=number(row["peak_tokens"]))
+            result[table].append(item)
+    return result
+
+
+def _save_policy_roots(home, roots_raw):
+    """Validate and atomically update only the `roots` list in the active policy file."""
+    import os, tempfile
+    if not isinstance(roots_raw, list) or not roots_raw or len(roots_raw) > 32:
+        raise ValueError("roots 必须是 1–32 个本地目录")
+    cleaned = []
+    seen = set()
+    for item in roots_raw:
+        if not isinstance(item, str):
+            raise ValueError("目录路径必须是字符串")
+        raw = item.strip()
+        if not raw:
+            continue
+        p = Path(raw)
+        if not p.is_absolute() or not p.is_dir() or not discovery.local(p):
+            raise ValueError("目录不存在或不是安全的本地绝对路径: " + raw)
+        resolved = str(p.resolve())
+        key = resolved.casefold()
+        if key not in seen:
+            seen.add(key)
+            cleaned.append(resolved)
+    if not cleaned:
+        raise ValueError("至少保留一个有效项目目录")
+    import os as _os
+    target, usable = policy.policy_file(_os.environ, home)
+    if not usable:
+        raise ValueError("当前策略文件路径不可写或不安全")
+    existing = json.loads(target.read_text(encoding="utf-8-sig")) if target.is_file() else {}
+    if not isinstance(existing, dict):
+        raise ValueError("现有策略文件格式异常")
+    existing["roots"] = cleaned
+    payload = json.dumps(existing, ensure_ascii=False, indent=2) + "\n"
+    fd, tmp_name = tempfile.mkstemp(prefix=".policy-", suffix=".tmp", dir=str(target.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(payload)
+        os.replace(tmp_name, target)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+    return cleaned
+
+
+def _discover_desktop_models(home):
+    """Best-effort secret-free read of desktop cordis.patch.yml providers/models."""
+    patch = Path(home) / "profiles" / "desktop" / "cordis.patch.yml"
+    if not patch.is_file() or not discovery.local(patch):
+        return [], {}
+    try:
+        from . import server as bridge
+        entries, default_cfg = bridge._load_desktop_model_entries()
+    except Exception:
+        return [], {}
+    out = []
+    for entry in entries:
+        if not isinstance(entry, dict) or entry.get("id") != "llm-pi-ai":
+            continue
+        providers = (entry.get("config") or {}).get("providers") or {}
+        if not isinstance(providers, dict):
+            continue
+        for pid, pcfg in providers.items():
+            if not isinstance(pcfg, dict):
+                continue
+            models = [
+                {
+                    "id": str(m.get("id", "")),
+                    "reasoningEfforts": list((m.get("reasoningEfforts") or {}).keys())
+                    if isinstance(m.get("reasoningEfforts"), dict) else [],
+                }
+                for m in (pcfg.get("models") or [])
+                if isinstance(m, dict) and m.get("id")
+            ]
+            out.append({"provider": str(pid), "displayName": str(pcfg.get("displayName", pid)), "models": models})
+    return out, default_cfg if isinstance(default_cfg, dict) else {}
+
+
+def server(read, config_get=None, config_save=None):
+    secret = secrets.token_urlsafe(32)
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def _check_origin_auth(self, need_auth=True):
+            host = "127.0.0.1:" + str(self.server.server_port)
+            if self.headers.get("Host") != host or self.headers.get("Origin", "http://" + host) != "http://" + host:
+                return False
+            if need_auth and not secrets.compare_digest(
+                self.headers.get("Authorization", "").encode(), ("Bearer " + secret).encode()
+            ):
+                return False
+            return True
+
+        def _send(self, code, data, mime="application/json"):
+            self.send_response(code)
+            self.send_header("Content-Type", mime + "; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_GET(self):
+            if not self._check_origin_auth(need_auth=False):
+                return self.send_error(403)
+            if self.path == "/":
+                return self._send(200, PAGE.encode(), "text/html")
+            if self.path == "/config":
+                if not self._check_origin_auth(need_auth=True):
+                    return self.send_error(403)
+                if not config_get:
+                    return self.send_error(404)
+                try:
+                    return self._send(200, json.dumps(config_get(), ensure_ascii=False, allow_nan=False).encode())
+                except Exception:
+                    return self.send_error(503, "Unavailable")
+            if match := re.fullmatch(r"/data(?:\?page=([0-9]{1,6}))?", self.path):
+                if not self._check_origin_auth(need_auth=True):
+                    return self.send_error(403)
+                try:
+                    page = int(match.group(1) or 0)
+                    return self._send(200, json.dumps(read(page) if page else read(), allow_nan=False).encode())
+                except Exception:
+                    return self.send_error(503, "Unavailable")
+            return self.send_error(404)
+
+        def do_POST(self):
+            if not self._check_origin_auth(need_auth=True):
+                return self.send_error(403)
+            if self.path != "/config" or not config_save:
+                return self.send_error(404)
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if not 0 < length <= runtime_config.MAX_BYTES:
+                    return self.send_error(400, "Invalid size")
+                body = json.loads(self.rfile.read(length).decode("utf-8"))
+                saved = config_save(body)
+                return self._send(200, json.dumps(saved, ensure_ascii=False, allow_nan=False).encode())
+            except ValueError as exc:
+                return self._send(400, json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False).encode())
+            except Exception:
+                return self.send_error(503, "Unavailable")
+
+    http = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    return http, f"http://127.0.0.1:{http.server_port}/#{secret}"
+
+
+def main(argv):
+    parser = argparse.ArgumentParser(prog="dsh-mcp dashboard")
+    parser.add_argument("--no-browser", action="store_true")
+    parser.add_argument("--task-id", default="", help="Required for strict mode within the current project")
+    parser.add_argument("--scope-id", default="", help="Antigravity scope for the selected task")
+    args = parser.parse_args(argv)
+    env = discovery.Environment().initial
+    store = env.home / "mcp-bridge-dev" / env.namespace()
+    folder = Path.cwd().resolve()
+
+    def read(page=0):
+        return snapshot(store, policy.Policy.load(env.home), args.task_id.strip(), folder, args.scope_id, page=page)
+
+    def config_get():
+        rules = policy.Policy.load(env.home)
+        providers, default_cfg = _discover_desktop_models(env.home)
+        snap = runtime_config.snapshot(env.home, rules, providers, default_cfg)
+        snap["policy_roots"] = [str(r) for r in rules.roots]
+        return snap
+
+    def config_save(raw):
+        if isinstance(raw, dict) and "roots" in raw:
+            _save_policy_roots(env.home, raw["roots"])
+            raw = {k: v for k, v in raw.items() if k != "roots"}
+        rules = policy.Policy.load(env.home)
+        runtime_config.save(env.home, raw, rules)
+        return {"ok": True, **config_get()}
+
+    try:
+        read()
+    except policy.Denied:
+        parser.error("Check policy. Strict mode requires --task-id and scoped tasks also need --scope-id.")
+    except (OSError, sqlite3.Error, ValueError, KeyError, TypeError):
+        parser.error("Cannot read local job data. Check your DSH environment and database version.")
+    http, url = server(read, config_get=config_get, config_save=config_save)
+    with http:
+        print("DSH dashboard | Local only | Ctrl+C to stop\n" + url, flush=True)
+        if not args.no_browser:
+            webbrowser.open(url)
+        try:
+            http.serve_forever()
+        except KeyboardInterrupt:
+            pass

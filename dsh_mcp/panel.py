@@ -1,0 +1,201 @@
+"""Antigravity MCP Apps bindings. Views never serialize execution records verbatim."""
+import inspect
+import json
+from pathlib import Path
+import secrets
+import threading
+import time
+
+from mcp.server.apps import Apps, client_supports_apps
+from mcp.server.mcpserver import MCPServer, Context
+from mcp.types import CallToolResult, TextContent
+
+from . import dashboard, policy, runtime_config, scope
+from .panel_ui import render
+
+BOARD = "ui://dsh/dashboard.html"
+CARD = "ui://dsh/progress.html"
+TOOLS = {"dsh_panel", "dsh_progress", "dsh_view", "dsh_control", "dsh_runtime_config"}
+
+
+class PluginServer(MCPServer):
+    async def _handle_list_tools(self, ctx, params):
+        result = await super()._handle_list_tools(ctx, params)
+        if not client_supports_apps(ctx):
+            result.tools = [t for t in result.tools if t.name not in TOOLS]
+        return result
+
+
+def actions(row):
+    if row["status"] in ("queued", "running"):
+        return ["cancel"]
+    if (row.get("temporary") or row.get("worktree") or row.get("recovered_by")
+            or row.get("desktop") or row.get("permission") != "read-only"
+            or row.get("approval") != "never" or not row.get("session_id")
+            or row.get("capabilities", {}).get("plugins")):
+        return []
+    if row["status"] == "completed":
+        return ["continue"]
+    if row["status"] in ("interrupted", "failed", "cancelled"):
+        return ["retry"]
+    return []
+
+
+class Views:
+    def __init__(self, bridge):
+        self.bridge = bridge
+        self.keys = {}
+        self.lock = threading.RLock()
+
+    def check(self):
+        b = self.bridge
+        b._preflight()
+
+    def create(self, cwd, tag, task, job=""):
+        self.check()
+        rules = self.bridge.POLICY
+        if not rules.contains(cwd) or not scope.valid(tag, cwd):
+            raise ValueError("scope")
+        if (rules.memory_isolation == "strict" or job) and not task:
+            raise ValueError("task")
+        if task:
+            scope.key(tag, task)
+        code = secrets.token_hex(10)
+        with self.lock:
+            if len(self.keys) >= 128:
+                self.keys.pop(next(iter(self.keys)))
+            self.keys[code] = (time.monotonic()+3600, Path(cwd).resolve(), tag, task, job)
+        return code
+
+    def lookup(self, code):
+        self.check()
+        with self.lock:
+            until, folder, tag, task, job = self.keys[code]
+        if time.monotonic() >= until:
+            raise ValueError("expired")
+        return folder, tag, task, job
+
+    def read(self, code, page=0):
+        folder, tag, task, job = self.lookup(code)
+        b = self.bridge
+        return dashboard.snapshot(b._STORE, b.POLICY, task, folder, tag,
+                                  plugin=True, job=job, controls=actions, page=0 if job else page)
+
+    def control(self, code, job_id, action, instructions, confirmed):
+        if not confirmed or not job_id:
+            raise ValueError("confirmation")
+        b = self.bridge
+        with self.lock:
+            folder, tag, task, selected = self.lookup(code)
+            if selected and selected != job_id:
+                raise ValueError("selection")
+            with b._journal() as db:
+                row = b._read(db, job_id)
+            if (not row or row.get("scope_id") != tag or Path(row["cwd"]).resolve() != folder
+                    or not b.POLICY.accepts_row(row) or action not in actions(row)):
+                raise ValueError("denied")
+            plain = b._plain_task_id(row)
+            if (task and task != plain) or row["task_id"] != scope.key(tag, plain):
+                raise ValueError("task")
+            if action == "cancel":
+                res = json.loads(b.dsh_get_task(job_id, cancel=True, scope_id=tag, task_id=plain))
+                return dict(ok=res.get("status") in ("cancelling","cancelled"), status=res.get("status"))
+            if not 1 <= len(instructions.strip()) <= 4000:
+                raise ValueError("instructions")
+            selector = (dict(intent="continue",task_id=plain) if action == "continue"
+                        else dict(intent="resume",resume_job_id=job_id))
+            bound = inspect.signature(b.dsh_start_task).bind(task=instructions.strip(), cwd=str(folder), scope_id=tag,
+                auto_fallback=False, token_budget=row.get("budget") or 0, **selector)
+            bound.apply_defaults()
+            res = b._submit(dict(bound.arguments), True, expected_job=job_id)
+            if not res.get("job_id"):
+                return dict(ok=False,reason=res.get("reason","denied"))
+            return dict(ok=True,job_id=res["job_id"],status=res["status"])
+
+
+def extension(bridge):
+    apps = Apps()
+    views = Views(bridge)
+    for uri in (BOARD,CARD):
+        apps.add_html_resource(uri, render(uri == CARD), name=uri.rsplit("/",1)[1])
+
+    def launch(ctx, cwd, scope_id, task_id, job_id=""):
+        def result(text, **meta):
+            return CallToolResult(content=[TextContent(type="text",text=text)], _meta=meta)
+        if not client_supports_apps(ctx):
+            return result("Use dsh_jobs and dsh_get_task.")
+        if not any((cwd,scope_id,task_id,job_id)):
+            return result("Connect a view from an active DSH conversation.")
+        try:
+            code = views.create(cwd,scope_id,task_id,job_id)
+            return result("DSH view ready.", viewCode=code)
+        except Exception:
+            return result("Check current scope, project and task.", denied=True)
+
+    @apps.tool(resource_uri=BOARD, meta={"com.google.antigravity/ui":{"entrypoints":[
+        {"type":"aux_pane","title":"DSH 任务面板"},{"type":"global","title":"DSH 控制台"}]}})
+    def dsh_panel(ctx: Context, cwd: str="", scope_id: str="", task_id: str="") -> CallToolResult:
+        """Open DSH panel with current absolute cwd and hook scope_id. Strict mode requires task_id."""
+        return launch(ctx,cwd,scope_id,task_id)
+
+    @apps.tool(resource_uri=CARD)
+    def dsh_progress(ctx: Context, cwd: str, scope_id: str, task_id: str, job_id: str) -> CallToolResult:
+        """Show a live inline progress card for one submitted DSH job."""
+        if not job_id or not task_id:
+            return CallToolResult(content=[TextContent(type="text",text="Select a job and task.")],isError=True)
+        return launch(ctx,cwd,scope_id,task_id,job_id)
+
+    @apps.tool(resource_uri=BOARD, visibility=["app"])
+    def dsh_view(ctx: Context, code: str="", page: int=0) -> str:
+        """Read an ephemeral scoped view, or all local compat records from the global console."""
+        try:
+            if client_supports_apps(ctx):
+                if code:
+                    return json.dumps(views.read(code,page),ensure_ascii=False)
+                b = bridge
+                b._preflight()
+                if b.POLICY.memory_isolation != "strict":
+                    return json.dumps(dashboard.snapshot(b._STORE, b.POLICY, page=page), ensure_ascii=False)
+        except Exception:
+            pass
+        return '{"ok":false}'
+
+    @apps.tool(resource_uri=BOARD, visibility=["app"])
+    def dsh_control(ctx: Context, code: str, job_id: str, action: str,
+                    instructions: str="", confirmed: bool=False) -> str:
+        """Apply a confirmed action to a job inside a scoped view."""
+        try:
+            if client_supports_apps(ctx):
+                return json.dumps(views.control(code,job_id,action,instructions,confirmed))
+        except Exception:
+            pass
+        return '{"ok":false}'
+
+    @apps.tool(resource_uri=BOARD, visibility=["app"])
+    def dsh_runtime_config(ctx: Context, action: str="get", config: dict | None=None) -> str:
+        """Read or save live runtime configuration directly inside the Antigravity DSH console."""
+        try:
+            if not client_supports_apps(ctx):
+                return '{"ok":false,"error":"unsupported"}'
+            b = bridge
+            rules = policy.Policy.load(b.DSH_HOME)
+            providers, default_cfg = dashboard._discover_desktop_models(b.DSH_HOME)
+            if action == "save":
+                if not isinstance(config, dict):
+                    return '{"ok":false,"error":"invalid_config"}'
+                body = dict(config)
+                if "roots" in body:
+                    dashboard._save_policy_roots(b.DSH_HOME, body.pop("roots"))
+                    rules = policy.Policy.load(b.DSH_HOME)
+                runtime_config.save(b.DSH_HOME, body, rules)
+            elif action != "get":
+                return '{"ok":false,"error":"invalid_action"}'
+            snap = runtime_config.snapshot(b.DSH_HOME, rules, providers, default_cfg)
+            snap["policy_roots"] = [str(r) for r in rules.roots]
+            return json.dumps({"ok": True, **snap}, ensure_ascii=False)
+        except ValueError as exc:
+            return json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False)
+        except Exception:
+            return '{"ok":false,"error":"unavailable"}'
+
+    return apps

@@ -1,0 +1,37 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.1.0/hooks.schema.json",
+  "hooks": {
+    "SessionStart": [
+      {
+        "command": "python",
+        "args": [
+          "${PLUGIN_ROOT}/context.py"
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "command": "python",
+        "args": [
+          "${PLUGIN_ROOT}/context.py"
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "command": "python",
+        "args": [
+          "${PLUGIN_ROOT}/context.py"
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "command": "python",
+        "args": [
+          "${PLUGIN_ROOT}/context.py"
+        ]
+      }
+    ]
+  }
+}

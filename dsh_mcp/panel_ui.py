@@ -1,0 +1,216 @@
+"""MCP App views reuse the dashboard layout and never contact the HTTP server."""
+from .dashboard_ui import PAGE
+
+STYLE = """
+<style>
+body{overflow-wrap:anywhere}main{margin:14px auto;width:94%}
+#link{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:12px 3%;background:#e4f3f2}
+#link input{width:205px;max-width:100%;font-family:monospace}#link span{font-size:12px}
+#card{margin:0;padding:14px;border-radius:8px}
+#card strong{font-size:18px}#card .row{justify-content:space-between}
+#card meter{width:100%}#card p{margin:8px 0}
+textarea{width:100%;min-height:86px;background:inherit;color:inherit;border:1px solid #8594ab;border-radius:6px;padding:9px}
+#action{margin-top:20px}#action button{margin:6px 0}#feedback{color:#13766c}
+:root[data-theme=dark]{color-scheme:dark}
+[data-theme=dark] body,[data-theme=dark] th{background:#111b29;color:#edf4ff}
+[data-theme=dark] :is(section,dialog,.hole,button,select,input){background:#1c2c40;color:#edf4ff;border-color:#38516d}
+[data-theme=dark] :is(small,.sub,.legend,.bar span,.blank){color:#b8cbe1}
+[data-theme=dark] :is(#link,tbody tr:hover,button:hover,.on){background:#244356}
+[data-theme=dark] :is(.stats div,td,th,.graphs,.graphs>div,dialog p){border-color:#33455d}
+[data-theme=dark] .bars{background:none;border-color:#40556e}
+[data-theme=dark] .badge{color:white!important}
+[data-theme=dark] #feedback{color:#7cddcb}
+@media(max-width:600px){
+ .bar span{white-space:nowrap;bottom:-20px;font-size:10px}.graphs{padding-bottom:30px}
+ .stats div{padding:0 8px}.stats strong{font-size:20px}
+ .graphs>div{padding:0 9px}.ring{width:116px;height:116px}.hole{width:88px;height:88px;padding:10px 0}
+ nav button{padding:10px}.brand{font-size:16px}
+ td,th{max-width:120px;padding:10px 6px}td:nth-child(2),th:nth-child(2){display:none}
+ .filters{padding:14px}.filters input{width:96%}.split{flex-wrap:wrap}
+}
+</style>
+"""
+
+LINK = """
+<div id="link"><span id="hint">请在对话中打开 DSH 面板，再输入查看码。</span>
+<input id="code" type="password" autocomplete="off" placeholder="临时查看码" aria-label="临时查看码">
+<button id="bind">连接</button><button id="reveal" hidden>显示查看码</button></div>
+<section id="card" hidden></section>
+"""
+
+BRIDGE = r"""
+const pending=new Map();
+let counter=0,code='',epoch=0,ready=false;
+function send(message){parent.postMessage({jsonrpc:'2.0',...message},'*')}
+function request(method,params){
+  return new Promise((resolve,reject)=>{
+    const id=++counter;
+    let timeout=setTimeout(()=>{pending.delete(id);reject(Error('timeout'))},15000);
+    pending.set(id,{resolve,reject,timeout});send({id,method,params})
+  })
+}
+function theme(context){
+  if(context?.theme)document.documentElement.dataset.theme=context.theme
+}
+function resize(){
+  if(inline&&ready)send({method:'ui/notifications/size-changed',params:{height:$('dialog').open?760:Math.max(145,Math.ceil(document.body.getBoundingClientRect().height)+4)}})
+}
+function clearView(){
+  epoch++;page=0;code='';data=null;busy=false;$('dialog').close();$('main').hidden=inline;
+  $('#card').hidden=true;$('#link').hidden=!inline;$('#code').value='';$('#code').type='password';
+  $('#bind').hidden=false;$('#reveal').hidden=true;$('#reveal').textContent='显示查看码';
+  for(const k of ['#card','tbody','article','#metrics','#donut','#bars'])$(k).replaceChildren();
+  resize()
+}
+function bind(value){
+  clearView();code=value;$('#code').value=value;$('#hint').textContent='正在连接…';
+  load()
+}
+window.addEventListener('message',e=>{
+  const m=e.data;
+  if(e.source!==parent||!m||m.jsonrpc!=='2.0')return;
+  if(m.method==='ui/notifications/tool-result'){
+    const key=m.params?._meta?.viewCode;
+    if(key)bind(key);
+    else{clearView();$('#hint').textContent=m.params?._meta?.denied?'请核对项目、作用域和任务。':'在对话中打开 DSH 面板，复制临时查看码到这里。'}
+  }else if(m.method==='ui/notifications/tool-input'){
+    clearView();$('#hint').textContent='等待当前任务…'
+  }else if(m.method==='ui/notifications/host-context-changed')theme(m.params);
+  else if(m.method==='ui/resource-teardown'){
+    clearView();clearInterval(timer);send({id:m.id,result:{}})
+  }else if(!m.method&&pending.has(m.id)){
+    const p=pending.get(m.id);pending.delete(m.id);clearTimeout(p.timeout);
+    if(m.error)p.reject(Error('host'));else p.resolve(m.result)
+  }
+});
+async function tool(name,args){
+  const res=await request('tools/call',{name,arguments:args});
+  if(res.isError)throw Error('tool');
+  return JSON.parse(res.content[0].text)
+}
+function showCard(r){
+  const card=$('#card');card.hidden=false;
+  if(!r){card.textContent='此任务暂无可见作业。';resize();return}
+  card.innerHTML='<div class="row"><strong>DSH · '+esc(r.task)+'</strong><b>'+esc(labels.get(r.status)||'未知')+'</b></div>'+
+    '<p>'+fmt(r.steps)+' 步　'+fmt(r.tools)+' 次工具调用　'+fmt(r.total)+(r.partial?'*':'')+' Token</p>'+
+    (r.budget&&r.net!=null?'<meter min="0" max="'+r.budget+'" value="'+r.net+'"></meter>':'')+
+    '<small>更新于 '+clock(data.now)+'　耗时 '+Math.max(0,(r.end||data.now)-r.at)+' 秒</small>　<button>详情</button>';
+  $('section#card button').onclick=()=>$('tbody tr')?.click();resize()
+}
+async function load(){
+  if(!ready||busy||(inline&&!code))return;
+  const stamp=epoch;busy=true;
+  try{
+    const next=await tool('dsh_view',{code,page});
+    if(stamp!==epoch)return;
+    if(!next.jobs)throw Error('scope');
+    if((next.page??0)!==page){setTimeout(load,0);return}
+    data=next;$('#bind').hidden=true;$('#reveal').hidden=!code;$('#link').hidden=true;
+    $('#hint').textContent=code?'本机会话 · 请勿分享查看码':'本机开发版实时记录';
+    $('#mode').textContent=data.strict?'严格隔离':'本机实时';
+    $('#stamp').textContent='上次更新 '+clock(data.now);$('main').hidden=inline;
+    listing();if(inline)showCard(data.jobs[0]);else summary()
+  }catch{
+    if(stamp===epoch){clearView();$('#hint').textContent='无法连接。请在原对话中重新打开面板或检查配置。'}
+  }finally{if(stamp===epoch)busy=false}
+}
+function attachControls(r){
+  if(!r.actions?.length)return;
+  const action=r.actions[0], title=({cancel:'取消作业',retry:'重试未完成部分',continue:'继续会话'})[action];
+  if(!title)return;
+  const box=document.createElement('div');box.id='action';$('article').append(box);
+  box.innerHTML='<h2>'+title+'</h2>'+(action==='cancel'?'<p>会中止当前作业，已经写入的文件将保留。</p>':
+      '<p>使用当前默认模型，只读执行，可能产生费用。请核对已有结果，避免重复操作。</p><textarea maxlength="4000" placeholder="填写新的执行指令"></textarea>')+
+      '<label><input type="checkbox"> 我确认'+title+'</label><br><button class="primary" disabled>'+title+'</button><div id="feedback"></div>';
+  const button=box.querySelector('button'),check=box.querySelector('input'),input=box.querySelector('textarea');
+  const validate=()=>button.disabled=!check.checked||!!(input&&!input.value.trim());
+  check.onchange=validate;if(input)input.oninput=validate;
+  button.onclick=async()=>{
+    if(button.disabled)return;
+    const current=epoch,feedback=box.querySelector('#feedback');
+    button.disabled=check.disabled=true;if(input)input.disabled=true;
+    feedback.textContent='正在提交…';
+    try{
+      const result=await tool('dsh_control',{code,job_id:r.id,action,instructions:input?.value.trim()||'',confirmed:true});
+      if(current!==epoch)return;
+      feedback.textContent=result.ok?(action==='cancel'?'已请求取消，请刷新确认。':'已提交新作业 '+result.job_id):'未执行。请核对权限和作业状态。'
+    }catch{feedback.textContent='提交状态未知，请先检查任务记录，避免重复执行。'}
+  }
+}
+$('#bind').onclick=()=>bind($('#code').value.trim());
+$('#reveal').onclick=()=>{
+ const input=$('#code');input.type=input.type==='text'?'password':'text';
+ $('#reveal').textContent=input.type==='text'?'隐藏查看码':'显示查看码'
+};
+$('dialog').onclose=()=>{resize();if(ready&&code)load()};
+new MutationObserver(resize).observe($('dialog'),{attributes:true,attributeFilter:['open']});
+function renderConfigRows(cfgData){
+  $('#cfgPerm').value=cfgData.config.permission_mode;
+  $('#cfgSuper').checked=!!cfgData.superagent;
+  $('#cfgSession').value=cfgData.session_mode;
+  $('#cfgCompact').value=cfgData.context_compact_mode;
+  const ps=$('#cfgPreset');if(ps){ps.replaceChildren();ps.append(new Option('跟随 DSH 默认'+(cfgData.dsh_agent_preset?' ('+cfgData.dsh_agent_preset+')':''),''));for(const p of cfgData.agent_presets||[]){ps.append(new Option(p.label+' ('+p.id+')',p.id))}ps.value=cfgData.config.agent_preset||''}
+  const fc=$('#cfgFollowCwd');if(fc){fc.checked=!!cfgData.follow_host_cwd;const rw=$('#cfgRootsWrap');if(rw)rw.hidden=fc.checked;fc.onchange=()=>{if(rw)rw.hidden=fc.checked}}
+  const rt=$('#cfgRoots');if(rt&&Array.isArray(cfgData.policy_roots))rt.value=cfgData.policy_roots.join('\n');
+  const top=cfgData.active_primary&&cfgData.active_primary.provider?cfgData.active_primary.provider+'/'+cfgData.active_primary.model:'无可用模型';
+  const allowTip=cfgData.policy_providers&&cfgData.policy_providers.length?'策略白名单：'+cfgData.policy_providers.join(', '):'仅默认服务商';
+  $('#cfgStatus').textContent='状态：'+cfgData.status+' · DSH 桌面权限：'+(cfgData.dsh_permission||'未知')+' · 生效权限：'+cfgData.effective_permission+(cfgData.superagent?' (Superagent)':'')+' · 当前主选：'+top+' · '+allowTip;
+  const qmap=new Map((cfgData.config.queue||[]).map(x=>[x.provider+'::'+x.model,x]));
+  const tb=$('#cfgQueue');tb.replaceChildren();
+  for(const m of cfgData.discovered||[]){
+    const q=qmap.get(m.provider+'::'+m.model)||{weight:100,enabled:m.policyAllowed,reasoningEffort:(m.reasoningEfforts||[])[0]||''};
+    const efforts=m.reasoningEfforts||[];
+    const opts=['<option value="">默认</option>'].concat(efforts.map(e=>'<option value="'+esc(e)+'"'+(q.reasoningEffort===e?' selected':'')+'>'+esc(e)+'</option>'));
+    if(q.reasoningEffort&&!efforts.includes(q.reasoningEffort))opts.push('<option value="'+esc(q.reasoningEffort)+'" selected>'+esc(q.reasoningEffort)+'</option>');
+    const tr=tb.insertRow();
+    tr.innerHTML='<td><input type="checkbox" class="qe" '+(q.enabled?'checked':'')+'></td><td>'+esc(m.provider)+'</td><td>'+esc(m.model)+'</td><td>'+(m.policyAllowed?'允许':'受限 (不在策略白名单)')+'</td><td><input type="number" class="qw" min="1" max="1000" style="width:90px" value="'+(q.weight||100)+'"></td><td><select class="qr" style="width:120px">'+opts.join('')+'</select></td>';
+    tr.dataset.provider=m.provider;tr.dataset.model=m.model;
+  }
+}
+async function loadConfig(){
+  if(!ready)return;
+  $('#cfgMsg').textContent='';
+  $('#main')?.removeAttribute?.('hidden');
+  $('main').hidden=false;
+  try{
+    const res=await tool('dsh_runtime_config',{action:'get'});
+    if(!res||!res.ok)throw Error(res?.error||'读取失败');
+    renderConfigRows(res);resize()
+  }catch(e){$('#cfgStatus').textContent='配置读取失败：'+(e.message||e)}
+}
+async function saveConfig(){
+  if(!ready)return;
+  const queue=[];
+  document.querySelectorAll('#cfgQueue tr').forEach(tr=>{
+    queue.push({provider:tr.dataset.provider,model:tr.dataset.model,enabled:tr.querySelector('.qe').checked,weight:Math.max(1,Math.min(1000,parseInt(tr.querySelector('.qw').value,10)||100)),reasoningEffort:tr.querySelector('.qr').value.trim()});
+  });
+  const followHost=$('#cfgFollowCwd')?$('#cfgFollowCwd').checked:false;
+  const roots=(!followHost&&$('#cfgRoots'))?$('#cfgRoots').value.split(/\r?\n/).map(s=>s.trim()).filter(Boolean):undefined;
+  const config={permission_mode:$('#cfgPerm').value,superagent:$('#cfgSuper').checked,follow_host_cwd:followHost,agent_preset:$('#cfgPreset')?$('#cfgPreset').value:'',session_mode:$('#cfgSession').value,context_compact_mode:$('#cfgCompact').value,queue};
+  if(roots&&roots.length)config.roots=roots;
+  try{
+    const res=await tool('dsh_runtime_config',{action:'save',config});
+    if(!res||!res.ok)throw Error(res?.error||'保存失败');
+    renderConfigRows(res);$('#cfgMsg').textContent='已保存并热生效（反重力下次派发即生效）'
+  }catch(e){$('#cfgMsg').textContent='保存失败：'+(e.message||e)}
+}
+async function init(){
+ clearView();$('header').hidden=inline;
+ theme({theme:matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light'});
+ try{
+  const response=await request('ui/initialize',{protocolVersion:'2026-01-26',appInfo:{name:'DSH MCP',version:'0.9.0'},appCapabilities:{}});
+  theme(response.hostContext);ready=true;send({method:'ui/notifications/initialized',params:{}});
+  resize();if(code||!inline)load();schedule()
+ }catch{$('#hint').textContent='宿主未连接，请使用独立 DSH 面板。'}
+}
+"""
+
+def render(card):
+    # Share table, metrics and tab behavior. Exclude all standalone HTTP and storage code.
+    top, rest = PAGE.split("let secret=", 1)
+    body = rest[rest.index("function summary()"):rest.index("async function load()")]
+    footer = rest[rest.index("function schedule()"):rest.index("load();schedule();")]
+    top = top.replace("</style>", "</style>"+STYLE, 1).replace("<main>", LINK+"<main hidden>", 1)
+    if card:
+        top = top.replace("<button>实时配置</button>", "", 1)
+    return top + "const inline=" + ("true" if card else "false") + ";\n" + body + BRIDGE + footer + "init();</script></html>"

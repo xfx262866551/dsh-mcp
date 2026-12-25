@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dsh-mcp"
+version = "2.1.0rc8"
+description = "Windows MCP bridge for DeepSeekRuntime"
+readme = "README.md"
+requires-python = ">=3.12"
+license = "MIT"
+authors = [{name = "xfx262866551"}]
+keywords = ["mcp", "model-context-protocol", "deepseek", "windows", "bridge"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Win32 (MS Windows)",
+    "Intended Audience :: Developers",
+    "Operating System :: Microsoft :: Windows",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Software Development :: Build Tools",
+]
+dependencies = ["mcp>=2.3,<3", "PyYAML>=6,<7", "psutil>=7,<8"]
+
+[project.urls]
+Homepage = "https://github.com/xfx262866551/dsh-mcp"
+Repository = "https://github.com/xfx262866551/dsh-mcp"
+Issues = "https://github.com/xfx262866551/dsh-mcp/issues"
+
+[project.scripts]
+dsh-mcp = "dsh_mcp.__main__:main"
+
+[tool.setuptools]
+packages = ["dsh_mcp"]
+license-files = ["LICENSE"]

@@ -1,0 +1,12 @@
+{
+  "roots": [
+    "E:\\Projects\\Example"
+  ],
+  "max_permission": "read-only",
+  "providers": [
+    "example-provider"
+  ],
+  "allow_desktop": false,
+  "allow_plugin_manager": false,
+  "verify_suites": []
+}

@@ -1,0 +1,9 @@
+{
+  "roots": [
+    "E:\\Projects\\Example"
+  ],
+  "max_permission": "read-only",
+  "context_compact_mode": "hint",
+  "context_compact_tokens": 64000,
+  "memory_isolation": "strict"
+}

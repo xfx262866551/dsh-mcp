@@ -1,0 +1,46 @@
+__pycache__/
+*.py[cod]
+.venv/
+.env*
+*.sqlite*
+*.db
+*.log
+*.yml.local
+*.bak*
+*.egg-info/
+build/
+dist/
+.dsh/
+.local/
+cordis.patch.yml
+mcp_config.json
+sessions/
+.pytest_cache/
+/docs/chats/
+
+# Local state, policy and selections
+/.tmp/
+/.gemini/
+/.kiro/
+/.trae/
+mcp-bridge-policy.json
+mcp-fallbacks.json
+mcp-prices.json
+worktree-policy.json
+repair-policy.json
+selection.json
+.dsh-mcp/
+
+# Keep reviewed example configurations tracked despite the local names above
+!examples/
+!examples/*.json
+
+# Tool caches and build artifacts
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+*.whl
+.tox/
+venv/
+node_modules/
