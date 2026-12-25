@@ -30,7 +30,7 @@ class PluginChecks(unittest.TestCase):
             self.cfg.write_text(json.dumps(cfg))
             dest=self.root/str(i)
             self.assertEqual(build(dest,self.cfg),"skills-only")
-            self.assertEqual({x.name for x in dest.iterdir()},{"plugin.json","skills"})
+            self.assertEqual({x.name for x in dest.iterdir()},{"plugin.json","skills","bundle_version.json"})
             self.assertEqual(json.loads(self.cfg.read_text()),cfg)
 
     def test_existing_bundled_and_module_commands(self):
@@ -50,6 +50,31 @@ class PluginChecks(unittest.TestCase):
         build(self.bundle,self.cfg)
         with self.assertRaises(FileExistsError):
             build(self.bundle,self.cfg)
+
+    def test_bundle_version_and_upgrade_keeps_user_files(self):
+        self.cfg.write_text('{"mcpServers": {}}')
+        self.assertEqual(build(self.bundle,self.cfg),"bundled")
+        version=json.loads((self.bundle/"bundle_version.json").read_text(encoding="utf8"))
+        self.assertEqual(set(version),{"dsh_mcp_version","plugin_version"})
+        self.assertEqual(version["plugin_version"],"0.9.0")
+        self.assertTrue(version["dsh_mcp_version"])
+        (self.bundle/"user-note.txt").write_text("keep me",encoding="utf8")
+        (self.bundle/"skills"/"user-skill.txt").write_text("drop me",encoding="utf8")
+        with self.assertRaises(FileExistsError):
+            build(self.bundle,self.cfg)
+        self.assertEqual(build(self.bundle,self.cfg,upgrade=True),"bundled")
+        self.assertEqual((self.bundle/"user-note.txt").read_text(encoding="utf8"),"keep me")
+        self.assertFalse((self.bundle/"skills"/"user-skill.txt").exists())
+        self.assertEqual([p.name for p in self.root.iterdir() if p.name.startswith(".")],[])
+
+    def test_upgrade_refuses_foreign_directory(self):
+        other=self.root/"foreign"
+        other.mkdir()
+        (other/"note.txt").write_text("keep",encoding="utf8")
+        with self.assertRaises(ValueError):
+            build(other,self.root/"none",upgrade=True)
+        self.assertEqual((other/"note.txt").read_text(encoding="utf8"),"keep")
+        self.assertFalse((other/"plugin.json").exists())
 
     def hook(self,event="UserPromptSubmit",session="R-secret",cwd=r"E:\scope-test",**extra):
         data=dict(hook_event_name=event,session_id=session,cwd=cwd,prompt="prompt-secret",**extra)

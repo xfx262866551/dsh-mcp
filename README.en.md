@@ -26,6 +26,19 @@ For wheel installation replace the dot with the wheel path. Keep paths private. 
 
 Adapt [the stdio example](examples/stdio.json) to the actual executable and start directory. Default policy is read-only in that directory with the default provider. [Policy example](examples/mcp-bridge-policy.json). Never register two bridges for one client. Use python -m ops.m0_package <destination> with a new local folder to stage Antigravity integration. Pass --config with the actual MCP configuration to detect an existing registration. The full plugin runs python from the host PATH, so select the installed environment there.
 
+## Upgrade
+
+```powershell
+python -m pip install -U .
+python -m ops.m0_package <existing plugin folder> --upgrade
+```
+
+`--upgrade` replaces only plugin-owned files (plugin.json, hooks.json, context.py, serve.py, mcp.json, bundle_version.json, skills/, dsh_mcp/) and leaves your own files in that folder untouched; it refuses a folder that is not the DSH plugin directory. Stop running jobs before upgrading and restart the client afterwards.
+
+- An older build rolled back against a newer `mcp-bridge-policy.json` fails closed on unknown keys (Unknown policy setting); restore the matching policy file or drop the new keys when rolling back.
+- When `DSH_HOME/mcp-runtime-config.json` fails validation (unknown key, invalid value, broken JSON) the bridge falls back to defaults and the console live-config page shows an explicit warning banner with the reason and fix.
+- Pushing a `v*` tag publishes a GitHub Release with the wheel, the clean source zip, `dsh-mcp-antigravity-plugin.zip` and `SHA256SUMS.txt`; verify the SHA-256 after download.
+
 ## M10 goal delegation
 
 The full plugin adds dsh_ready, dsh_delegate and dsh_follow. Antigravity decides how to divide work and review results. Scoped runs reuse identical requests. Three independent reads can share a soft budget. Edits require local permission. See [usage and limitations](docs/reports/m10.md).

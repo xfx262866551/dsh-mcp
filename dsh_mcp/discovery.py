@@ -27,6 +27,7 @@ FIX = {
     "limited": "Search limit reached. Specify CLI and Node explicitly",
     "probe": "Check Node and DSH headless compatibility",
     "timeout": "Check the selected runtime and retry the probe",
+    "plugin_version_mismatch": "Rebuild or upgrade the plugin bundle so dsh_mcp matches bundle_version.json",
 }
 
 

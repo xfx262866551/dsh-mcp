@@ -89,6 +89,19 @@ python -m dsh_mcp doctor --probe --json
 
 建议在独立 Python 3.12 虚拟环境安装。可用 python -m pip install 加 wheel 的完整路径。按[连接示例](examples/stdio.json)填写真实路径，并将服务启动目录设为授权项目目录。用 python -m ops.m0_package 加一个新的输出目录及 --config 指向客户端实际 MCP 配置，可生成反重力本地插件。完整包依赖宿主 PATH 中的 python，已有 DSH 注册时只生成技能包。详见[候选检查](docs/reports/m3.md)。
 
+## 升级
+
+```powershell
+python -m pip install -U .
+python -m ops.m0_package <现有插件目录> --upgrade
+```
+
+`--upgrade` 只替换插件自有文件（plugin.json、hooks.json、context.py、serve.py、mcp.json、bundle_version.json、skills/、dsh_mcp/），你自己放进插件目录的其他文件保持不变；目标不是 DSH 插件目录时直接拒绝。先结束在途任务再升级，完成后重启客户端。
+
+- 旧版本回滚读取新版本的 `mcp-bridge-policy.json` 会因未知键 fail-closed 拒绝（Unknown policy setting），因此回滚时请同时恢复旧策略文件或先删除新增键。
+- `DSH_HOME/mcp-runtime-config.json` 校验失败（未知键、非法取值、损坏 JSON）时桥接降级为默认配置，控制台「实时配置」页面会显示显式的红色警告横幅说明原因与处理建议。
+- 推送 `v*` tag 触发的 GitHub Release 自动附带 wheel、干净源码 zip、`dsh-mcp-antigravity-plugin.zip` 与 `SHA256SUMS.txt`，下载后请核对 SHA-256。
+
 ## M4 成本路由
 
 默认保持现有路由，服务商范围由本机策略控制。[价格表示例](examples/mcp-prices.json)仅含模拟数据。替换为自己的同币种每百万输入、输出 token 单价，保存为 DSH_HOME 下的 mcp-prices.json。无需向桥接提交密钥。

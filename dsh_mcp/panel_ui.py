@@ -1,5 +1,6 @@
 """MCP App views reuse the dashboard layout and never contact the HTTP server."""
 from .dashboard_ui import PAGE
+from . import PLUGIN_VERSION
 
 STYLE = """
 <style>
@@ -160,6 +161,7 @@ function renderConfigRows(cfgData){
   const top=cfgData.active_primary&&cfgData.active_primary.provider?cfgData.active_primary.provider+'/'+cfgData.active_primary.model:'无可用模型';
   const allowTip=cfgData.policy_providers&&cfgData.policy_providers.length?'策略白名单：'+cfgData.policy_providers.join(', '):'仅默认服务商';
   $('#cfgStatus').textContent='状态：'+cfgData.status+' · DSH 桌面权限：'+(cfgData.dsh_permission||'未知')+' · 生效权限：'+cfgData.effective_permission+(cfgData.superagent?' (Superagent)':'')+' · 当前主选：'+top+' · '+allowTip;
+  const cw=$('#cfgWarning');if(cw){const bad=cfgData.status==='invalid';cw.hidden=!bad;if(bad)cw.textContent='实时配置校验失败，已降级为默认配置。原因：'+(cfgData.error||'配置内容无效')+'。处理建议：'+(cfgData.warning||'修正配置文件后重新保存。')}
   const qmap=new Map((cfgData.config.queue||[]).map(x=>[x.provider+'::'+x.model,x]));
   const tb=$('#cfgQueue');tb.replaceChildren();
   for(const m of cfgData.discovered||[]){
@@ -205,12 +207,14 @@ async function init(){
  clearView();$('header').hidden=inline;
  theme({theme:matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light'});
  try{
-  const response=await request('ui/initialize',{protocolVersion:'2026-01-26',appInfo:{name:'DSH MCP',version:'0.9.0'},appCapabilities:{}});
+  const response=await request('ui/initialize',{protocolVersion:'2026-01-26',appInfo:{name:'DSH MCP',version:'__PLUGIN_VERSION__'},appCapabilities:{}});
   theme(response.hostContext);ready=true;send({method:'ui/notifications/initialized',params:{}});
   resize();if(code||!inline)load();schedule()
  }catch{$('#hint').textContent='宿主未连接，请使用独立 DSH 面板。'}
 }
 """
+
+BRIDGE = BRIDGE.replace("__PLUGIN_VERSION__", PLUGIN_VERSION)
 
 def render(card):
     # Share table, metrics and tab behavior. Exclude all standalone HTTP and storage code.

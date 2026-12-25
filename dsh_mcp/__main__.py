@@ -9,6 +9,27 @@ from . import discovery as d
 from .policy import Policy, Denied
 
 
+def _bundle_version_warning():
+    """Report a packaged bundle whose dsh_mcp version differs from this module."""
+    from . import __version__
+    module = Path(__file__).resolve().parent
+    candidates = [module.parent / "bundle_version.json", module / "bundle_version.json"]
+    if os.environ.get("DSH_MCP_PLUGIN_MODE") == "1":
+        candidates.reverse()
+    for path in dict.fromkeys(candidates):
+        if not path.is_file():
+            continue
+        try:
+            data = json.loads(path.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            return "plugin_version_mismatch"
+        recorded = data.get("dsh_mcp_version") if isinstance(data, dict) else None
+        if recorded != __version__:
+            return "plugin_version_mismatch"
+        return None
+    return None
+
+
 def doctor(args):
     user = Path.home()
     if args.reset:
@@ -59,8 +80,12 @@ def doctor(args):
             if "DSH_MCP_CLI_JS" in selected:
                 saved.pop("DSH_MCP_ROOT", None)
             d.save_selection(user, saved | selected)
-    report.update(ready=not errors, errors=errors,
-                  actions=[d.FIX.get(k, "Check " + k) for k in errors + list(snap.warnings)],
+    warnings = list(snap.warnings)
+    bundle_warning = _bundle_version_warning()
+    if bundle_warning and bundle_warning not in warnings:
+        warnings.append(bundle_warning)
+    report.update(ready=not errors, errors=errors, warnings=warnings,
+                  actions=[d.FIX.get(k, "Check " + k) for k in errors + warnings],
                   probe="passed" if report["node_version"] else "failed" if attempted else "not_run")
     if args.json:
         print(json.dumps(report))

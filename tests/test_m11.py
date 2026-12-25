@@ -150,6 +150,24 @@ class RuntimeConfigTests(unittest.TestCase):
         self.assertTrue(json.loads(saved)["superagent"])
         self.assertEqual(json.loads(saved)["active_primary"]["model"], "m1")
 
+    def test_invalid_config_reports_readable_reason_without_values(self):
+        (self.home / runtime_config.FILENAME).write_text('{"unknown_key": "secret-value"}', encoding="utf8")
+        cfg, status = runtime_config.load(self.home, self.rules)
+        self.assertEqual(status, "invalid")
+        self.assertEqual(cfg["permission_mode"], self.rules.maximum)
+        snap = runtime_config.snapshot(self.home, self.rules, [], {})
+        self.assertEqual(snap["status"], "invalid")
+        self.assertIn("unknown_key", snap["error"])
+        self.assertTrue(snap["warning"])
+        self.assertNotIn("secret-value", snap["error"] + snap["warning"])
+        (self.home / runtime_config.FILENAME).write_text("{not-json", encoding="utf8")
+        broken = runtime_config.snapshot(self.home, self.rules, [], {})
+        self.assertEqual(broken["status"], "invalid")
+        self.assertIn("JSON", broken["error"])
+        (self.home / runtime_config.FILENAME).unlink()
+        clean = runtime_config.snapshot(self.home, self.rules, [], {})
+        self.assertEqual((clean["status"], clean["error"], clean["warning"]), ("default", "", ""))
+
     def test_release_whitelist_includes_m11(self):
         self.assertIn("runtime_config", release.MODULES)
         self.assertIn("dsh_mcp/runtime_config.py", release.FILES)
@@ -381,6 +399,11 @@ class UiBudgetTests(unittest.TestCase):
         self.assertNotIn("fetch(", card)
         panel_source = (ROOT / "dsh_mcp" / "panel_ui.py").read_text(encoding="utf8")
         self.assertNotIn("fetch(", panel_source)
+        for html in (page, panel, card):
+            self.assertIn('id="cfgWarning"', html)
+            self.assertIn("cfgData.status==='invalid'", html)
+        self.assertIn("version:'0.9.0'", panel)
+        self.assertNotIn("'0.9.0'", panel_source)
 
     def test_dashboard_projection_exposes_budget_exceeded(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()

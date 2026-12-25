@@ -20,7 +20,7 @@ plugins/antigravity/plugin.json plugins/antigravity/skills/dsh-delegate/SKILL.md
 FILES += [f"dsh_mcp/{name}.py" for name in MODULES]
 FILES += [f"ops/{name}.py" for name in
           "m0_package m0_probe m0_local m1_local m21_trial m22_trial m4_compare m5_trial m6_trial m7_trial m10_trial release installed_smoke".split()]
-FILES += [f"tests/test_{name}.py" for name in "bridge discovery m0 m1 m2 m22 m3 m4 m5 m6 m65 m7 m8 m9 m10 m11".split()]
+FILES += [f"tests/test_{name}.py" for name in "bridge discovery m0 m1 m2 m22 m3 m4 m5 m6 m65 m7 m8 m9 m10 m11 m14".split()]
 PRIVATE = re.compile(r"(?i)(?:[a-z]:[\\/]+users[\\/]+(?!public)|-----BEGIN [A-Z ]*PRIVATE KEY|"
                      r"(?:gh[pousr]_|github_pat_|sk-)[a-z0-9_-]{20,}|"
                      r"(?:api[_-]?key|password|token)[\"']?\s*[:=]\s*[\"'][a-z0-9_\-./+]{24,})")

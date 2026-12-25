@@ -1,5 +1,10 @@
 name: Windows candidate
-on: [push, pull_request, workflow_dispatch]
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -26,3 +31,33 @@ jobs:
           .venv/Scripts/python.exe -m pip check
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m ops.installed_smoke .venv/Scripts/python.exe
+  release:
+    needs: verify
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: windows-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install "setuptools>=77" wheel .
+      - name: Build clean source archive and wheel
+        run: python -m ops.release dist/release
+      - name: Build Antigravity plugin archive
+        shell: pwsh
+        run: |
+          python -m ops.m0_package dist/plugin/dsh-delegate
+          Compress-Archive -Path dist/plugin/dsh-delegate -DestinationPath dist/release/dsh-mcp-antigravity-plugin.zip -Force
+          python -c "from hashlib import sha256; from pathlib import Path; p=Path('dist/release/dsh-mcp-antigravity-plugin.zip'); s=Path('dist/release/SHA256SUMS.txt'); s.write_text(s.read_text(encoding='ascii')+sha256(p.read_bytes()).hexdigest()+'  '+p.name+'\n',encoding='ascii')"
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/release/*.whl
+            dist/release/dsh-mcp-source.zip
+            dist/release/dsh-mcp-antigravity-plugin.zip
+            dist/release/SHA256SUMS.txt

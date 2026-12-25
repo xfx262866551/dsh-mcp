@@ -181,18 +181,50 @@ def validate(raw, rules=None) -> dict:
     }
 
 
-def load(home, rules) -> tuple[dict, str]:
-    """Hot-reload runtime config. Returns (config, status: 'configured'|'default'|'invalid')."""
+INVALID_WARNING = (
+    "Runtime config was rejected, so defaults are active; fix the file or save again "
+    "from the local console."
+)
+
+
+def _safe_error(exc) -> str:
+    """Return a short, secret-free description of a validation failure."""
+    text = str(exc) or type(exc).__name__
+    cleaned = policy.scrub(text).replace("\r", " ").replace("\n", " ").strip()
+    return cleaned[:160] or "Runtime config is invalid"
+
+
+def load_report(home, rules) -> tuple[dict, str, str, str]:
+    """Hot-reload runtime config as (config, status, error, warning).
+
+    status is 'configured'|'default'|'invalid'. When validation fails the readable,
+    secret-free error explains the downgrade and warning states that defaults are active.
+    """
     path = config_path(home)
     if not path.exists():
-        return defaults(rules), "default"
+        return defaults(rules), "default", "", ""
     try:
-        if not path.is_absolute() or not discovery.local(path) or path.stat().st_size > MAX_BYTES:
-            return defaults(rules), "invalid"
-        data = json.loads(path.read_text(encoding="utf-8-sig"))
-        return validate(data, rules), "configured"
-    except (OSError, ValueError, TypeError, RuntimeError):
-        return defaults(rules), "invalid"
+        if not path.is_absolute() or not discovery.local(path):
+            return defaults(rules), "invalid", "Runtime config path is not a safe local file", INVALID_WARNING
+        if path.stat().st_size > MAX_BYTES:
+            return defaults(rules), "invalid", f"Runtime config exceeds {MAX_BYTES} bytes", INVALID_WARNING
+        try:
+            data = json.loads(path.read_text(encoding="utf-8-sig"))
+        except ValueError:
+            return defaults(rules), "invalid", "Runtime config is not valid JSON", INVALID_WARNING
+        return validate(data, rules), "configured", "", ""
+    except ValueError as exc:
+        return defaults(rules), "invalid", _safe_error(exc), INVALID_WARNING
+    except OSError:
+        return defaults(rules), "invalid", "Cannot read the runtime config file", INVALID_WARNING
+    except (TypeError, RuntimeError):
+        return defaults(rules), "invalid", "Runtime config could not be validated", INVALID_WARNING
+
+
+def load(home, rules) -> tuple[dict, str]:
+    """Hot-reload runtime config. Returns (config, status: 'configured'|'default'|'invalid')."""
+    config, status, _error, _warning = load_report(home, rules)
+    return config, status
 
 
 def save(home, raw, rules=None) -> dict:
@@ -328,7 +360,7 @@ def discover_desktop_meta(home) -> dict:
 
 def snapshot(home, rules, discovered_providers: list[dict], default_cfg: dict, cooldowns: set | None = None) -> dict:
     """Build a secret-free view for the local console and dsh_ready."""
-    cfg, status = load(home, rules)
+    cfg, status, error, warning = load_report(home, rules)
     meta = discover_desktop_meta(home)
     available = {}
     models_list = []
@@ -351,6 +383,8 @@ def snapshot(home, rules, discovered_providers: list[dict], default_cfg: dict, c
     ranked = ordered_queue(cfg, available=set(available), cooldowns=cooldowns)
     return {
         "status": status,
+        "error": error,
+        "warning": warning,
         "config": cfg,
         "effective_permission": effective_permission(cfg, rules),
         "superagent": bool(cfg.get("superagent")),

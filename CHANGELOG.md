@@ -2,6 +2,13 @@
 
 本项目遵循语义化版本预发布编号。所有版本均采用 [MIT 许可证](LICENSE)，版权归属 xfx262866551。
 
+## 未发布 / Unreleased — M14 加固
+
+- **CI Release 作业**：`.github/workflows/windows.yml` 的 `on.push` 增加 `tags: ['v*']`，新增 `release` 作业（`needs: verify`、`if: startsWith(github.ref, 'refs/tags/v')`、`permissions: contents: write`），用 `ops.release` 生成干净源码 zip、wheel 与 `SHA256SUMS.txt`，再用 `ops.m0_package` 生成反重力插件目录并打成 `dsh-mcp-antigravity-plugin.zip`，把其 SHA-256 追加进 `SHA256SUMS.txt`，最后用 `softprops/action-gh-release@v2` 发布。原有 `verify` 作业保持不变。
+- **升级文档**：`README.md`、`README.en.md` 补充升级步骤（`pip install -U .` 与 `python -m ops.m0_package <现有插件目录> --upgrade`）；说明旧版回滚读取新版 `mcp-bridge-policy.json` 会 fail-closed 拒绝未知键，`mcp-runtime-config.json` 校验失败时控制台显示显式警告横幅，tag 触发的 GitHub Release 自动附带 wheel、插件 zip 与 SHA256。
+- **测试与发布白名单**：新增 `tests/test_m14.py`（依赖元数据、单一版本来源、插件打包与 `--upgrade`、工作流解析与 `release` 作业、`ops/release.py` 白名单完整性），并把 `tests/test_m14.py` 加入 `ops/release.py` 白名单。
+- **文档修正**：`docs/reports/m3.md` 标题的当前版本引用由 `2.1.0rc1` 更正为 `2.1.0rc8`，历史验证记录未改动。
+
 ## 2.1.0rc8（公开预览 / Public Preview）— 插件版本 0.9.0
 
 DeepSeekRuntime 的 Windows MCP 桥接候选版本（Python >= 3.12，Windows 专用）。DeepSeekRuntime 与 Node.js 需另行安装，本包不捆绑 DSH 二进制或模型凭据。

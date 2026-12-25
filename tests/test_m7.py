@@ -310,6 +310,7 @@ class SessionMigrationTests(unittest.TestCase):
                 row = conn.execute("SELECT * FROM tasks WHERE task_id='old'").fetchone()
                 self.assertEqual(row["session_id"], "sid-old")
                 self.assertEqual(row["session_root"], "")
+                self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], sessions.SCHEMA_VERSION)
         with sessions.index(store) as conn:
             sessions.write_context(conn, "E:\\proj", "old", dict(tokens=120, peak_tokens=300, status="reported", step=4, turn=2))
             ctx = sessions.read_context(conn, "E:\\proj", "old")
@@ -320,6 +321,30 @@ class SessionMigrationTests(unittest.TestCase):
             sessions.write_session_root(conn, "E:\\proj", "old", "E:\\store\\sessions\\x")
             self.assertEqual(sessions.read_session_root(conn, "E:\\proj", "old"), "E:\\store\\sessions\\x")
             self.assertEqual(sessions.get_session_root(conn, "E:\\proj", "missing"), "")
+
+
+    def test_duplicate_sessions_raise_readable_error(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        store = Path(temp.name).resolve() / "dups"
+        store.mkdir()
+        db = sqlite3.connect(store / "tasks.sqlite")
+        db.execute("""CREATE TABLE tasks (cwd TEXT, task_id TEXT, session_id TEXT, managed INTEGER,
+            updated REAL, turns INTEGER, archived INTEGER, PRIMARY KEY(cwd,task_id))""")
+        db.execute("INSERT INTO tasks VALUES(?,?,?,?,?,?,?)", ("a", "t1", "same", 1, 10.0, 1, 0))
+        db.execute("INSERT INTO tasks VALUES(?,?,?,?,?,?,?)", ("b", "t2", "same", 1, 10.0, 1, 0))
+        db.commit()
+        db.close()
+        with self.assertRaises(RuntimeError) as caught:
+            with sessions.index(store):
+                pass
+        self.assertIn("Duplicate session_id", str(caught.exception))
+        db = sqlite3.connect(store / "tasks.sqlite")
+        try:
+            indexes = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='index'")}
+        finally:
+            db.close()
+        self.assertNotIn("session_unique", indexes)
 
 
 class ManagedBase(unittest.TestCase):
@@ -684,6 +709,8 @@ class PackagingM7Tests(unittest.TestCase):
         server = (ROOT / "dsh_mcp/server.py").read_text(encoding="utf8")
         plugin = json.loads((ROOT / "plugins/antigravity/plugin.json").read_text(encoding="utf8"))
         self.assertIn('version = "2.1.0rc8"', pyproject)
+        self.assertIn('"mcp-types>=2.3,<3"', pyproject)
+        self.assertIn('"pywin32>=311; sys_platform == \'win32\'"', pyproject)
         self.assertIn("2.1.0rc8", readme)
         self.assertIn("2.1.0rc8", english)
         self.assertIn('version="2.1.0rc8"', server)

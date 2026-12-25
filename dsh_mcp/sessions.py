@@ -5,6 +5,48 @@ import msvcrt
 import sqlite3
 import time
 
+SCHEMA_VERSION = 1
+
+
+def _ensure_unique_sessions(db):
+    """Create the session id index only when no duplicate session ids exist."""
+    counts = db.execute(
+        "SELECT COUNT(*), COUNT(DISTINCT session_id) FROM tasks "
+        "WHERE session_id IS NOT NULL AND session_id <> ''").fetchone()
+    rows, distinct = counts[0], counts[1]
+    if rows > distinct:
+        repeated = db.execute(
+            "SELECT COUNT(*) FROM (SELECT session_id FROM tasks "
+            "WHERE session_id IS NOT NULL AND session_id <> '' "
+            "GROUP BY session_id HAVING COUNT(*) > 1)").fetchone()[0]
+        raise RuntimeError(
+            f"Duplicate session_id values block the session index: {rows - distinct} extra row(s) "
+            f"reuse {repeated} session_id value(s). One session may bind only one task, so remove "
+            "the duplicate rows from tasks.sqlite and retry.")
+    db.execute("CREATE UNIQUE INDEX IF NOT EXISTS session_unique ON tasks(session_id)")
+
+
+def _migrate_schema(db):
+    """Create or upgrade the session schema and record PRAGMA user_version."""
+    version = db.execute("PRAGMA user_version").fetchone()[0]
+    # Older databases have no user_version row; the column check migrates them losslessly.
+    db.execute("""CREATE TABLE IF NOT EXISTS tasks (
+        cwd TEXT, task_id TEXT, session_id TEXT, managed INTEGER,
+        updated REAL, turns INTEGER, archived INTEGER, PRIMARY KEY(cwd,task_id))""")
+    columns = {row[1] for row in db.execute("PRAGMA table_info(tasks)")}
+    if "session_root" not in columns:
+        db.execute("ALTER TABLE tasks ADD COLUMN session_root TEXT NOT NULL DEFAULT ''")
+    db.execute("""CREATE TABLE IF NOT EXISTS task_context (
+        cwd TEXT, task_id TEXT, context_tokens INTEGER, peak_tokens INTEGER,
+        status TEXT, step INTEGER, turn INTEGER, updated REAL,
+        PRIMARY KEY(cwd,task_id))""")
+    db.execute("CREATE TABLE IF NOT EXISTS bindings(session_id TEXT PRIMARY KEY, revision TEXT)")
+    _ensure_unique_sessions(db)
+    if version < SCHEMA_VERSION:
+        db.execute(f"PRAGMA user_version = {int(SCHEMA_VERSION)}")
+    return version
+
+
 @contextmanager
 def index(store):
     store.mkdir(parents=True, exist_ok=True)
@@ -12,18 +54,7 @@ def index(store):
         # Serialize first-open migration across simultaneous DSH workers.
         db.execute("BEGIN IMMEDIATE")
         db.row_factory = sqlite3.Row
-        db.execute("""CREATE TABLE IF NOT EXISTS tasks (
-            cwd TEXT, task_id TEXT, session_id TEXT, managed INTEGER,
-            updated REAL, turns INTEGER, archived INTEGER, PRIMARY KEY(cwd,task_id))""")
-        columns = {row[1] for row in db.execute("PRAGMA table_info(tasks)")}
-        if "session_root" not in columns:
-            db.execute("ALTER TABLE tasks ADD COLUMN session_root TEXT NOT NULL DEFAULT ''")
-        db.execute("""CREATE TABLE IF NOT EXISTS task_context (
-            cwd TEXT, task_id TEXT, context_tokens INTEGER, peak_tokens INTEGER,
-            status TEXT, step INTEGER, turn INTEGER, updated REAL,
-            PRIMARY KEY(cwd,task_id))""")
-        db.execute("CREATE TABLE IF NOT EXISTS bindings(session_id TEXT PRIMARY KEY, revision TEXT)")
-        db.execute("CREATE UNIQUE INDEX IF NOT EXISTS session_unique ON tasks(session_id)")
+        _migrate_schema(db)
         db.execute("UPDATE tasks SET archived=1 WHERE archived=0 AND updated < ?", (time.time()-30*86400,))
         yield db
 

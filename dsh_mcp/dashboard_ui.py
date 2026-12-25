@@ -31,6 +31,7 @@ th{background:#f8fafc;position:sticky;top:0}tbody tr{cursor:pointer}tbody tr:hov
 dialog{width:min(430px,98vw);margin:0 0 0 auto;max-height:100vh;height:100%;border:0;padding:30px;color:inherit}
 dialog::backdrop{background:#11233a55}dialog h2{font-size:20px;overflow-wrap:anywhere}dialog p{display:flex;justify-content:space-between;gap:18px;border-bottom:1px solid #e5ebf1;padding:10px 0}dialog b{overflow-wrap:anywhere;text-align:right}
 [hidden]{display:none!important}#warning{color:#943416;background:#fff2df;padding:14px}
+#cfgWarning{color:#943416;background:#fff2df;border-left:4px solid #b45309;padding:12px 16px;margin:12px 22px 0;border-radius:8px;font-size:13px;line-height:1.7}
 #cfgOnboard{background:#eef7f6;border-left:4px solid #126b63;padding:12px 16px;margin:14px 22px 0;border-radius:8px;font-size:13px;line-height:1.7}
 @media(max-width:980px){.graphs{grid-template-columns:1fr}.graphs>div+div{margin-top:52px;border-top:1px solid #e5ebf1;padding-top:20px}.stats{grid-template-columns:1fr 1fr;row-gap:20px}.stats div{padding:0 15px}.tools{margin:0}header{padding-top:12px}nav{order:3;width:100%;margin:0}nav button{padding:12px 16px}.filters input{margin:0;width:100%}strong{font-size:23px}td,th{padding:12px}.graphs>div{padding:0 14px}.bar:nth-child(even) span{display:none}.split{gap:6px}.legend{font-size:11px}}
 </style>
@@ -49,6 +50,7 @@ dialog::backdrop{background:#11233a55}dialog h2{font-size:20px;overflow-wrap:any
 <div class="row filters" id="pager" hidden><button id="prev">上一页</button><span id="pageNo"></span><button id="next">下一页</button></div></section>
 <section id="configPane" hidden><div id="cfgOnboard" hidden><b>首次使用 3 步</b>　① 选择权限模式与 DSH 模式预设（需要多代理协作可勾选 Superagent）→ ② 勾选「自动放行当前打开的项目目录」→ ③ 检查模型权重队列后点「保存并立即生效」。保存成功后本提示自动隐藏。</div>
 <div class="filters"><h2>实时运行配置（保存后热重载，反重力下一次派发即生效）</h2><small id="cfgStatus" class="sub">尚未读取配置…</small>
+<p id="cfgWarning" hidden></p>
 <div class="row" style="margin:14px 0;gap:18px">
 <label>权限模式 <select id="cfgPerm"><option value="read-only">只读 (read-only)</option><option value="workspace-write">工作区可写 (workspace-write)</option><option value="danger-full-access">全权限无审批 (danger-full-access)</option></select></label>
 <label><input type="checkbox" id="cfgSuper"> 开启 Superagent（自动委派子代理 / 多代理协作 + 全权限无审批）</label>
@@ -179,6 +181,7 @@ async function loadConfig(){
    const top=cfgData.active_primary&&cfgData.active_primary.provider?cfgData.active_primary.provider+'/'+cfgData.active_primary.model:'无可用模型';
    const allowTip=cfgData.policy_providers&&cfgData.policy_providers.length?'策略白名单：'+cfgData.policy_providers.join(', '):'仅默认服务商';
    $('#cfgStatus').textContent='状态：'+cfgData.status+' · DSH 桌面权限：'+(cfgData.dsh_permission||'未知')+' · 生效权限：'+cfgData.effective_permission+(cfgData.superagent?' (Superagent)':'')+' · 当前主选：'+top+' · '+allowTip;
+   const cw=$('#cfgWarning');if(cw){const bad=cfgData.status==='invalid';cw.hidden=!bad;if(bad)cw.textContent='实时配置校验失败，已降级为默认配置。原因：'+(cfgData.error||'配置内容无效')+'。处理建议：'+(cfgData.warning||'修正配置文件后重新保存。')}
    const qmap=new Map((cfgData.config.queue||[]).map(x=>[x.provider+'::'+x.model,x]));
    const tb=$('#cfgQueue');tb.replaceChildren();
    for(const m of cfgData.discovered||[]){
