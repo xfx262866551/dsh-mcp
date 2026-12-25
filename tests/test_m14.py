@@ -45,9 +45,17 @@ class PluginBundle(unittest.TestCase):
             keep.write_text("user file", encoding="utf-8")
             stale = dest / "dsh_mcp" / "stale.py"
             stale.write_text("old", encoding="utf-8")
+            mcp_file = dest / "mcp.json"
+            mcp_data = json.loads(mcp_file.read_text(encoding="utf-8"))
+            mcp_data["mcpServers"]["dsh"]["command"] = "custom-python"
+            mcp_data["mcpServers"]["dsh"]["env"] = {"DSH_MCP_POLICY": "X:\\policy.json", "DSH_MCP_DELEGATION": "1"}
+            mcp_file.write_text(json.dumps(mcp_data, indent=2), encoding="utf-8")
             self.assertEqual(m0_package.build(dest, missing, upgrade=True), "bundled")
             self.assertEqual(keep.read_text(encoding="utf-8"), "user file")
             self.assertFalse(stale.exists())
+            merged_entry = json.loads(mcp_file.read_text(encoding="utf-8"))["mcpServers"]["dsh"]
+            self.assertEqual(merged_entry["command"], "custom-python")
+            self.assertEqual(merged_entry["env"], {"DSH_MCP_POLICY": "X:\\policy.json", "DSH_MCP_DELEGATION": "1"})
             self.assertEqual(json.loads((dest / "bundle_version.json").read_text(encoding="utf-8")), version)
             with self.assertRaises(FileExistsError):
                 m0_package.build(dest, missing)

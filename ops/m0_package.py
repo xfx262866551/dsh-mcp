@@ -80,8 +80,31 @@ def _check_upgrade_target(dest):
         raise ValueError("Destination is not the DSH plugin directory; refusing to upgrade")
 
 
+def _merge_mcp_config(staged_path, dest_path):
+    """Preserve user-configured env and command entries in mcp.json during --upgrade."""
+    if not (staged_path.is_file() and dest_path.is_file()):
+        return
+    try:
+        new_spec = json.loads(staged_path.read_text(encoding="utf-8-sig"))
+        old_spec = json.loads(dest_path.read_text(encoding="utf-8-sig"))
+        new_entry = new_spec["mcpServers"]["dsh"]
+        old_entry = old_spec["mcpServers"]["dsh"]
+        if not (isinstance(new_entry, dict) and isinstance(old_entry, dict)):
+            return
+    except (OSError, ValueError, KeyError, TypeError):
+        return
+    if isinstance(old_entry.get("env"), dict) and old_entry["env"]:
+        merged_env = dict(new_entry.get("env") or {})
+        merged_env.update(old_entry["env"])
+        new_entry["env"] = merged_env
+    if isinstance(old_entry.get("command"), str) and old_entry["command"].strip():
+        new_entry["command"] = old_entry["command"]
+    staged_path.write_text(json.dumps(new_spec, indent=2), encoding="utf8")
+
+
 def _apply_upgrade(staged, dest):
     """Replace plugin-owned files in place and leave user-created files untouched."""
+    _merge_mcp_config(staged / "mcp.json", dest / "mcp.json")
     for entry in staged.iterdir():
         target = dest / entry.name
         if entry.is_dir():
