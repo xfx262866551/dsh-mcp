@@ -1,98 +1,187 @@
-# DSH MCP for Windows · 2.1.0rc8
+# DSH MCP
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-blue.svg)](https://www.python.org/)
+[![Platform: Windows](https://img.shields.io/badge/Platform-Windows-0078D6.svg)](https://github.com/xfx262866551/dsh-mcp)
+[![CI](https://github.com/xfx262866551/dsh-mcp/actions/workflows/windows.yml/badge.svg)](https://github.com/xfx262866551/dsh-mcp/actions/workflows/windows.yml)
 
-[中文](README.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [License](LICENSE)
+A Windows-only MCP bridge connecting trusted local MCP clients (such as Antigravity) to the DeepSeek Harness `headless` CLI. It provides scoped session reuse, local safety policies, weighted model failover, parallel Git worktree isolation, and in-place upgrades — **read-only by default, with no need to keep the DSH desktop app running**.
 
-DSH MCP is a Windows-only MCP bridge connecting a trusted MCP client to the DeepSeekRuntime headless CLI. This public preview / release candidate (2.1.0rc8, Antigravity plugin 0.9.0) is licensed under the [MIT License](LICENSE), Copyright (c) 2026 xfx262866551. Install DSH and Node separately. Use Python 3.12 on Windows. No model credentials, DSH binaries or user profiles ship with the package. Native plugin processes run unsandboxed inside the DSH process.
+[中文](README.md) · [Releases](https://github.com/xfx262866551/dsh-mcp/releases) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [License](LICENSE)
 
-## First 3 steps (Quick Start)
+> Current version: `2.1.0rc8` (Antigravity plugin `0.9.0`) · License: MIT
 
-1. Install the plugin: stage or copy the 0.9.0 full plugin into the client plugin folder as described in [candidate checks](docs/reports/m3.md).
-2. Open the Antigravity sidebar `DSH 控制台` → `实时配置` (Live Config), choose the permission mode and DSH mode preset (tick Superagent for multi-agent work), tick `自动放行当前打开的项目目录` to allow the opened project, review the model weight queue and click `保存并立即生效`.
-3. Start a new chat and state the goal. Tiny questions or 1-2 line edits are handled directly; multi-file reading or edits, bug hunting, refactoring, tests, builds and reviews default to dsh_ready then dsh_delegate, while still respecting explicit opt-outs and permission limits. See [goal delegation](docs/reports/m10.md).
+---
 
-## Install
+## Features
 
-From the unpacked source folder in PowerShell, use a new environment.
+- **Headless on demand**: Connects to MCP clients over stdio and spawns the local DSH headless CLI per task — no resident desktop window required.
+- **Autonomous delegation & scheduling**: The Antigravity plugin adds `dsh_ready`, `dsh_delegate`, and `dsh_follow` with parallel read-only goals, stable `task_id` session reuse, and per-directory conflict queuing.
+- **Live console & weighted model queue**: The embedded Antigravity DSH Console edits permissions, Superagent mode, session/compaction settings, default read/write token budgets, and weighted provider/model failover queues without restarting the bridge.
+- **Read-only by default**: Local policy files govern allowed roots, permissions, test suites, and native plugin allowlists. Bridge state lives under `DSH_HOME/mcp-bridge-dev` without modifying native DSH settings.
+- **Advanced engineering workflows**: Opt-in Git worktree isolation, bounded automatic repairs, local cost routing, context compaction, and strict per-task memory isolation.
+- **Diagnostics & safe upgrades**: Built-in `dsh-mcp doctor` checks, in-place plugin `--upgrade`, and `bundle_version.json` mismatch warnings.
+
+## Requirements
+
+- Windows (10 / 11)
+- Python **3.12+**
+- Node.js
+- **DeepSeek Harness** installed and configured with working model access (desktop app does not need to stay open)
+- *(Optional)* Git for Windows (only required for parallel Git worktrees)
+
+## Quick Start
+
+### 1. Install the bridge
+
+Download the `.whl` from [GitHub Releases](https://github.com/xfx262866551/dsh-mcp/releases), or install from source:
 
 ```powershell
-python -m venv .venv
-.venv/Scripts/python.exe -m pip install .
-.venv/Scripts/dsh-mcp.exe doctor --paths
+git clone https://github.com/xfx262866551/dsh-mcp.git
+cd dsh-mcp
+python -m pip install .
 ```
 
-For wheel installation replace the dot with the wheel path. Keep paths private. Select trusted DSH_MCP_ROOT or DSH_MCP_CLI_JS and DSH_MCP_NODE if multiple candidates exist. Use doctor --probe for an isolated compatibility check, --save to persist explicit selections and --reset to clear them. DSH_HOME defaults to the user's .dsh directory. Restart after changing policy or installation.
+### 2. Run diagnostics
 
-Adapt [the stdio example](examples/stdio.json) to the actual executable and start directory. Default policy is read-only in that directory with the default provider. [Policy example](examples/mcp-bridge-policy.json). Never register two bridges for one client. Use python -m ops.m0_package <destination> with a new local folder to stage Antigravity integration. Pass --config with the actual MCP configuration to detect an existing registration. The full plugin runs python from the host PATH, so select the installed environment there.
+```powershell
+dsh-mcp doctor
+```
 
-## Upgrade
+If multiple DSH or Node candidates exist on your machine, select trusted paths explicitly and save them:
+
+```powershell
+$env:DSH_MCP_ROOT = 'F:\Apps\DeepSeek Harness'
+$env:DSH_MCP_NODE = 'F:\Tools\node.exe'
+python -m dsh_mcp doctor --probe --save
+```
+
+### 3. Install the Antigravity plugin (3 steps)
+
+```powershell
+python -m ops.m0_package <plugin-destination>
+```
+
+1. Copy the generated `0.9.0` plugin directory into your Antigravity plugins folder (or extract `dsh-mcp-antigravity-plugin.zip` from Releases; the plugin uses `python` from the host `PATH`).
+2. Open the sidebar **DSH 控制台 → 实时配置 (Live Config)**, choose the permission mode and preset (enable Superagent for multi-agent work), tick auto-allow for the opened project folder, review the model weight queue and default read/write token budgets, then click save.
+3. Start a new chat and describe your goal: tiny questions or 1–2 line edits run directly, while multi-file reading/edits, debugging, refactoring, tests, and builds default to `dsh_ready` followed by `dsh_delegate`.
+
+### Standalone MCP client
+
+Without the Antigravity plugin, adapt [examples/stdio.json](examples/stdio.json) for your MCP client:
+
+- Command: `dsh-mcp`
+- Args: `["serve"]`
+
+Never register two DSH bridge instances in the same client.
+
+## Upgrading
 
 ```powershell
 python -m pip install -U .
-python -m ops.m0_package <existing plugin folder> --upgrade
+python -m ops.m0_package <existing-plugin-folder> --upgrade
 ```
 
-`--upgrade` replaces only plugin-owned files (plugin.json, hooks.json, context.py, serve.py, mcp.json, bundle_version.json, skills/, dsh_mcp/) and leaves your own files in that folder untouched; it refuses a folder that is not the DSH plugin directory. Stop running jobs before upgrading and restart the client afterwards.
+- `--upgrade` replaces only plugin-owned files (`plugin.json`, `hooks.json`, `context.py`, `serve.py`, `mcp.json`, `bundle_version.json`, `skills/`, `dsh_mcp/`), preserves any custom files you added, and refuses folders that are not DSH plugin directories.
+- Stop active tasks before upgrading and restart the client afterwards. If the bundled `dsh_mcp` copy differs from the installed package version, `dsh-mcp doctor` reports a `plugin_version_mismatch` warning.
+- **Configuration & rollback notes**:
+  - When `DSH_HOME/mcp-runtime-config.json` fails validation (unknown key, invalid value, or broken JSON), the bridge falls back to defaults and the Live Config page renders an explicit warning banner with the reason.
+  - Rolling back to an older build against a newer `mcp-bridge-policy.json` fails closed on unknown keys (`Unknown policy setting`); restore the matching policy file when rolling back.
+- **Release verification**: Every `v*` tag publishes the `.whl`, `dsh-mcp-source.zip`, `dsh-mcp-antigravity-plugin.zip`, and `SHA256SUMS.txt`. Verify the SHA-256 checksums after downloading.
 
-- An older build rolled back against a newer `mcp-bridge-policy.json` fails closed on unknown keys (Unknown policy setting); restore the matching policy file or drop the new keys when rolling back.
-- When `DSH_HOME/mcp-runtime-config.json` fails validation (unknown key, invalid value, broken JSON) the bridge falls back to defaults and the console live-config page shows an explicit warning banner with the reason and fix.
-- Pushing a `v*` tag publishes a GitHub Release with the wheel, the clean source zip, `dsh-mcp-antigravity-plugin.zip` and `SHA256SUMS.txt`; verify the SHA-256 after download.
+## Configuration & Advanced Features
 
-## M10 goal delegation
+The default policy allows **read-only** access to the launch directory and default provider only. Restart the bridge after editing local policy files:
 
-The full plugin adds dsh_ready, dsh_delegate and dsh_follow. Antigravity decides how to divide work and review results. Scoped runs reuse identical requests. Three independent reads can share a soft budget. Edits require local permission. See [usage and limitations](docs/reports/m10.md).
+<details>
+<summary><strong>Environment discovery & variables</strong></summary>
 
-## M11 live console configuration and weighted queue
+- Precedence: process environment variables > `%USERPROFILE%\.dsh-mcp\selection.json` > auto-discovery (network drives and reparse points are rejected).
+- Variables: `DSH_HOME` (defaults to `%USERPROFILE%\.dsh`), `DSH_MCP_ROOT` / `DSH_MCP_CLI_JS` (mutually exclusive), `DSH_MCP_NODE`, `DSH_MCP_WINDOWS_EXE` (optional desktop tool), `DSH_MCP_POLICY`.
+- Useful flags: `doctor --json` (exit code `2` indicates action needed), `doctor --paths` (local inspection only — keep private), `doctor --probe` (isolated compatibility check), `doctor --reset` (clear saved selections).
 
-With the 0.9.0 full plugin, the Antigravity native embedded DSH console edits permission mode, Superagent, DSH mode presets, session and compaction modes and reasoning effort in place without restarting the bridge. The embedded console reads compat records directly without view codes. The provider and model weight queue prefers available non-cooling models by weight and falls back on failure. follow_host_cwd allows the currently opened project automatically, and policy changes reload while idle. Settings live in DSH_HOME/mcp-runtime-config.json and never edit native DSH configuration.
+</details>
 
-## Use
+<details>
+<summary><strong>Live config & weighted model queue</strong></summary>
 
-Use dsh_run or dsh_start_task with a stable task_id and cwd. Poll dsh_get_task, review dsh_jobs and dsh_sessions, and check dsh_list_models. In plugin mode pass the hook scope_id and explicit new, continue or resume intent. Review interrupted operations before resuming. Temporary tasks do not bind a persistent session.
+- Managed from the embedded Antigravity console and stored in `DSH_HOME/mcp-runtime-config.json` without touching native DSH config. Changes reload live.
+- Controls permission mode, Superagent, session/compaction modes, reasoning effort, default read/write token budgets, provider/model weight queue (prefers highest-weight healthy models with cooldown failover), and `follow_host_cwd`.
+- Completed runs that slightly exceed a soft token budget return `completed` with `budget_exceeded: true`; in-flight budget overruns stop immediately.
 
-DSH_MCP_CAPABILITIES=1 adds five inventory tools. Desktop-only declarations do not prove headless support. Already active native plugins require a trusted local full-access policy, exact native_plugins version pins and explicit package names on each request. Receipts report startup only. Unknown capabilities remain unverified. Disabling inventory does not disable plugins in DSH itself.
+</details>
 
-## Cost routing
+<details>
+<summary><strong>Local cost routing</strong></summary>
 
-Copy [synthetic example rates](examples/mcp-prices.json) to mcp-prices.json under DSH_HOME only after replacing them with your own rates per million input and output tokens. Use one currency. Supply routing_mode=economy and positive expected_input_tokens and expected_output_tokens. The bridge ranks known healthy models within the selected provider. Explicit models stay pinned. Without a base price it keeps the original model. Costs are estimates from reported usage, never invoices. Unpriced or incomplete attempts make the total unknown. Default mode retains policy-controlled failover.
+- Copy [examples/mcp-prices.json](examples/mcp-prices.json) to `DSH_HOME/mcp-prices.json` after replacing the synthetic values with your own per-million input/output token rates in a single currency.
+- Pass `{"routing_mode":"economy","expected_input_tokens":2000,"expected_output_tokens":100}` to `dsh_run` / `dsh_start_task`. Ranks healthy models within the selected provider; missing prices or incomplete usage yield `null` estimated cost.
 
-## Verification
+</details>
 
-Run python -m unittest discover -s tests, then python -m ops.m4_compare. See [candidate checks](docs/reports/m3.md) and [synthetic comparison](docs/reports/m4.md). Licensed under the MIT License. Report suspected vulnerabilities privately through [GitHub Security Advisories](https://github.com/xfx262866551/dsh-mcp/security/advisories/new).
+<details>
+<summary><strong>Parallel Git worktrees</strong></summary>
 
-## M5 · Opt-in Git worktrees
+- Requires Git for Windows and a repository with at least one commit. Configure a dedicated `worktree_root` outside authorized roots and `DSH_HOME` following [examples/worktree-policy.json](examples/worktree-policy.json), then restart.
+- Pass `worktree: true`, `permission_mode: "workspace-write"`, the primary checkout as `cwd`, and a stable `task_id`. Each task runs concurrently in a detached worktree.
+- Review and apply locally (working files only — no auto stage/commit/push):
+  ```powershell
+  dsh-mcp worktree review JOB_ID
+  dsh-mcp worktree apply JOB_ID --approve DIGEST
+  ```
 
-Use a trusted primary checkout with a commit and Git for Windows on PATH. Follow [the local policy example](examples/worktree-policy.json) and create a dedicated worktree_root outside authorized roots and DSH_HOME. Restart after changing policy. This isolates files and indexes, not process permissions or shared Git metadata.
+</details>
 
-Pass worktree=true, permission_mode=workspace-write, the original repository root as cwd and a stable task_id to dsh_run or dsh_start_task. Keep the flag and logical cwd on follow-ups. Different tasks can run concurrently. Each starts detached at committed HEAD. Uncommitted files are not copied. Temporary mode, additional roots, desktop control, raw sessions and full access are unavailable.
+<details>
+<summary><strong>Bounded automatic repairs</strong></summary>
 
-Inspect the latest job locally with `dsh-mcp worktree review JOB_ID`. Only after checking the target and patch, use `dsh-mcp worktree apply JOB_ID --approve DIGEST`. Changes apply to working files only. Failed, cancelled, stale or conflicting runs cannot be applied. No automatic cleanup, commit, push or merge. Save changes before manually removing a worktree. See [verification](docs/reports/m5.md).
+- Disabled by default. Enable `max_repairs` (0–3) and `repair_token_limit` in local policy following [examples/repair-policy.json](examples/repair-policy.json).
+- Supply `verify_files` (or an authorized `verify_suite`), `max_repairs`, `token_budget`, and optional `repair_cost_limit` (e.g. `"USD 0.50"`). Sends only structured failure summaries back to the same session and stops on repeated failures, exhausted budgets, or unknown usage.
 
-## M6 · Bounded automatic repairs
+</details>
 
-Disabled by default. See [local policy](examples/repair-policy.json). Restart after changing it. Set max_repairs on both policy and request, with a maximum of three additional turns. Provide a positive token_budget up to repair_token_limit (default 50000) and verify_files or a previously authorized unittest or pytest suite. Never elevate permissions to enable retries. Workspace-write worktrees support file checks only.
+<details>
+<summary><strong>Context compaction & strict memory isolation</strong></summary>
 
-The original execution and corrective turns share the time and token budgets. Optional repair_cost_limit accepts a value such as USD 0.50 and requires matching local prices. Reported usage and estimated costs are soft limits. Completed provider calls and unreported fees can exceed them.
+- Disabled by default. Configure `context_compact_mode` (`off` / `hint` / `require` / `auto`), `context_compact_tokens`, and `memory_isolation` (`compat` / `strict`) using [examples/context-policy.json](examples/context-policy.json).
+- In `strict` mode each task gets its own session root, raw `session_id` values are hidden from responses and listings, and lookups require a matching `task_id`. Project `AGENTS.md` and skill files remain shared.
 
-A successful execution with a recognized verification failure can receive a structured correction in the same session and checkout. The bridge pins the selected model, disables automatic failover and reruns the original checks. Consecutive identical failures, uncertain execution, missing usage, cancellation and exhausted budgets stop repairs. Inspect repair.stop, repair.rounds and total_usage. No automatic rollback, commit or merge. [Trial notes](docs/reports/m6.md).
+</details>
 
-## M7 · Context compaction and memory isolation
+<details>
+<summary><strong>Native headless plugins & capability inventory</strong></summary>
 
-Disabled by default. Enable with [the local policy example](examples/context-policy.json) and restart. context_compact_mode accepts off, hint, require or auto with context_compact_tokens between 1024 and 10000000. memory_isolation defaults to compat and optionally strict.
+- Set `DSH_MCP_CAPABILITIES=1` before starting the bridge to expose five read-only inventory tools: `dsh_doctor`, `dsh_capabilities`, `dsh_list_plugins`, `dsh_list_skills`, and `dsh_refresh`.
+- To run native plugins already installed under `profiles/headless` in a `danger-full-access` task, pin exact versions in policy `native_plugins` (e.g. `["example-plugin@1.0.0"]`) and declare `required_plugins` / `optional_plugins` on each request. Desktop config is never copied automatically to headless.
 
-result.context reports prompt-side per-step occupancy (tokens, peak_tokens, status reported/partial/unknown and source). total_usage remains cumulative reported usage. Missing usage degrades to unknown rather than zero. context_threshold_tokens carries the configured threshold.
+</details>
 
-At or above the threshold: hint adds compact_hint; require returns handoff_required on the next turn until the same task_id supplies handoff_summary or a structured handoff object with goal, completed, files, next_steps, constraints and risks; auto runs one bounded read-only summary rotation. compact=true requests one controlled summary rotation when an existing task and policy mode allow it.
+<details>
+<summary><strong>Local read-only dashboard</strong></summary>
 
-The summary turn counts toward reported usage and must return one strict JSON handoff object without credential-like content. Invalid output, failed summary turns or unknown summary usage retain the old session. Successful rotation archives the previous task and reports compaction plus previous_task_id.
+```powershell
+python -m dsh_mcp dashboard
+```
 
-With memory_isolation=strict each task gets a dedicated local session root under the bridge store and the DSH patch forces session-query-sqlite to :memory: with openAt=never. Raw external session_id is denied, session_id is hidden in responses and task listings, and dsh_get_task or dsh_jobs require the matching task_id. Project AGENTS.md and skill files remain shared.
+Opens a browser view of local jobs, sessions, and usage. Pass `--task-id` in strict mode and `--scope-id` for scoped runs. Stop with `Ctrl+C`.
 
-## M8 local dashboard
+</details>
 
-Run `python -m dsh_mcp dashboard` in your project for the read-only local dashboard. Strict mode requires `--task-id`. Supply `--scope-id` for scoped tasks. Stop with Ctrl+C.
+## Security & Privacy
 
-## M9 Antigravity MCP Apps
+- Intended **only for trusted local MCP clients**. Default policy is read-only; native headless plugins run unsandboxed inside the DSH process.
+- Never commit model credentials, API keys, session databases, logs, or `doctor --paths` output.
+- Report suspected vulnerabilities privately through [GitHub Security Advisories](https://github.com/xfx262866551/dsh-mcp/security/advisories/new). See [SECURITY.md](SECURITY.md).
 
-Ask the full plugin to open the DSH panel or show the current job card. See [scope and action limits](docs/reports/m9.md).
+## Development & Testing
+
+```powershell
+python -m unittest discover -s tests -v
+python -m ops.m4_compare
+```
+
+All tests run locally offline without consuming model quota. Issues and pull requests are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## License
+
+Released under the [MIT License](LICENSE), Copyright (c) 2026 xfx262866551.
