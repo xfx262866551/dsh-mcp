@@ -5,7 +5,22 @@ import msvcrt
 import sqlite3
 import time
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 3
+CONNECT_TIMEOUT = 15.0
+BUSY_TIMEOUT_MS = 15000
+
+
+def _configure(db):
+    """Apply connection pragmas; ignore engines/filesystems without WAL support."""
+    try:
+        db.execute(f"PRAGMA busy_timeout = {int(BUSY_TIMEOUT_MS)}")
+    except sqlite3.Error:
+        pass
+    if not db.in_transaction:
+        try:
+            db.execute("PRAGMA journal_mode = WAL").fetchone()
+        except (sqlite3.Error, OSError):
+            pass
 
 
 def _ensure_unique_sessions(db):
@@ -28,6 +43,7 @@ def _ensure_unique_sessions(db):
 
 def _migrate_schema(db):
     """Create or upgrade the session schema and record PRAGMA user_version."""
+    _configure(db)
     version = db.execute("PRAGMA user_version").fetchone()[0]
     # Older databases have no user_version row; the column check migrates them losslessly.
     db.execute("""CREATE TABLE IF NOT EXISTS tasks (
@@ -41,6 +57,41 @@ def _migrate_schema(db):
         status TEXT, step INTEGER, turn INTEGER, updated REAL,
         PRIMARY KEY(cwd,task_id))""")
     db.execute("CREATE TABLE IF NOT EXISTS bindings(session_id TEXT PRIMARY KEY, revision TEXT)")
+    db.execute("""CREATE TABLE IF NOT EXISTS events (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        event_id TEXT UNIQUE NOT NULL,
+        scope_id TEXT NOT NULL DEFAULT '',
+        run_id TEXT NOT NULL DEFAULT '',
+        job_id TEXT NOT NULL DEFAULT '',
+        task_id TEXT NOT NULL DEFAULT '',
+        kind TEXT NOT NULL,
+        payload TEXT NOT NULL DEFAULT '{}',
+        created_at REAL NOT NULL)""")
+    db.execute("CREATE INDEX IF NOT EXISTS events_run_seq ON events(run_id, seq)")
+    db.execute("CREATE INDEX IF NOT EXISTS events_job_seq ON events(job_id, seq)")
+    db.execute("CREATE INDEX IF NOT EXISTS events_scope_seq ON events(scope_id, seq)")
+    db.execute("""CREATE TABLE IF NOT EXISTS interactions (
+        interaction_id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL,
+        status TEXT NOT NULL,
+        scope_id TEXT NOT NULL,
+        cwd TEXT NOT NULL,
+        job_id TEXT NOT NULL,
+        task_id TEXT NOT NULL,
+        run_id TEXT,
+        prompt TEXT,
+        options_json TEXT,
+        response_json TEXT,
+        decision TEXT,
+        consumed INTEGER NOT NULL DEFAULT 0,
+        created_at REAL NOT NULL,
+        expires_at REAL NOT NULL,
+        resolved_at REAL,
+        reason TEXT)""")
+    db.execute("CREATE INDEX IF NOT EXISTS interactions_scope_status "
+               "ON interactions(scope_id, status, expires_at)")
+    db.execute("CREATE INDEX IF NOT EXISTS interactions_job "
+               "ON interactions(job_id, status)")
     _ensure_unique_sessions(db)
     if version < SCHEMA_VERSION:
         db.execute(f"PRAGMA user_version = {int(SCHEMA_VERSION)}")
@@ -50,12 +101,21 @@ def _migrate_schema(db):
 @contextmanager
 def index(store):
     store.mkdir(parents=True, exist_ok=True)
-    with closing(sqlite3.connect(store / "tasks.sqlite", timeout=5)) as db, db:
-        # Serialize first-open migration across simultaneous DSH workers.
-        db.execute("BEGIN IMMEDIATE")
+    with closing(sqlite3.connect(store / "tasks.sqlite", timeout=CONNECT_TIMEOUT)) as db, db:
         db.row_factory = sqlite3.Row
-        _migrate_schema(db)
-        db.execute("UPDATE tasks SET archived=1 WHERE archived=0 AND updated < ?", (time.time()-30*86400,))
+        _configure(db)
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+        if version < SCHEMA_VERSION:
+            # Serialize first-open migration across simultaneous DSH workers.
+            if not db.in_transaction:
+                db.execute("BEGIN IMMEDIATE")
+            version = db.execute("PRAGMA user_version").fetchone()[0]
+            if version < SCHEMA_VERSION:
+                _migrate_schema(db)
+        cutoff = time.time()-30*86400
+        stale = db.execute("SELECT 1 FROM tasks WHERE archived=0 AND updated < ? LIMIT 1", (cutoff,)).fetchone()
+        if stale:
+            db.execute("UPDATE tasks SET archived=1 WHERE archived=0 AND updated < ?", (cutoff,))
         yield db
 
 

@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-from . import scheduler, sessions, transport, pricing, worktrees, repair, context, runtime_config
+from . import events, scheduler, sessions, transport, pricing, worktrees, repair, context, runtime_config
 from .execution import _parse_dsh_jsonl, _kill_process_tree, _classify_provider_error
 from .scheduler import _ACTIVE, _LIMIT, _OWNER, _save, _read, _alive
 from .verification import _TESTS, _acceptance, _verify
@@ -1145,6 +1145,17 @@ def _journal():
     return scheduler.journal(_STORE)
 
 
+def _record_event(kind, *, event_id, scope_id="", run_id="", job_id="", task_id="", payload=None):
+    """Best-effort lifecycle event; persistence errors must never block job execution."""
+    try:
+        return events.append_event(_STORE, event_id=event_id, kind=kind, scope_id=scope_id or "",
+                                   run_id=run_id or "", job_id=job_id or "", task_id=task_id or "",
+                                   payload=payload or {})
+    except Exception as exc:
+        events._note(f"{type(exc).__name__}: {exc}")
+        return dict(ok=False, reason="write_failed", error=type(exc).__name__)
+
+
 def _claim(jid):
     return scheduler.claim(_STORE, jid)
 
@@ -1460,6 +1471,11 @@ def _submit(options, asynchronous, *, expected_job=None, delegation=None):
             old["recovered_by"]=jid
             _save(db,old)
         _save(db,row)
+    marker = delegation or {}
+    _record_event("queued", event_id=f"{jid}:queued", scope_id=row.get("scope_id",""),
+                  run_id=marker.get("run_id",""), job_id=jid, task_id=_plain_task_id(row),
+                  payload=dict(status="queued", index=marker.get("index"),
+                               expected=marker.get("count"), read_only=bool(row.get("readonly"))))
     record={"proc":None}
     with _JOBS_LOCK:
         for key,item in list(_JOBS.items()):
@@ -1493,6 +1509,9 @@ def _submit(options, asynchronous, *, expected_job=None, delegation=None):
                     break
                 time.sleep(.2)
             if state=="running":
+                _record_event("running", event_id=f"{jid}:running", scope_id=row.get("scope_id",""),
+                              run_id=marker.get("run_id",""), job_id=jid, task_id=_plain_task_id(row),
+                              payload=dict(status="running", index=marker.get("index")))
                 _preflight(opts["enable_windows_mcp"])
                 POLICY.check(opts,suite)
                 checkout = worktrees.prepare(_STORE,POLICY,row) if isolate else Path(cwd)
@@ -1504,6 +1523,10 @@ def _submit(options, asynchronous, *, expected_job=None, delegation=None):
                 def publish(report,phase):
                     progress.update(phase=phase,last_event=time.time())
                     _update(jid,progress=progress,repair=report)
+                    _record_event("progress", event_id=f"{jid}:phase:{phase}:{progress.get('steps',0)}",
+                                  scope_id=row.get("scope_id",""), run_id=marker.get("run_id",""),
+                                  job_id=jid, task_id=_plain_task_id(row),
+                                  payload=dict(status="running", phase=phase, steps=progress.get("steps",0)))
 
                 def verify():
                     _preflight(opts["enable_windows_mcp"])
@@ -1544,6 +1567,11 @@ def _submit(options, asynchronous, *, expected_job=None, delegation=None):
                     if result.get("ok") and (checks or suite) and not cancelled():
                         progress.update(phase="verifying",last_event=time.time())
                         _update(jid,progress=progress)
+                        _record_event("progress", event_id=f"{jid}:phase:verifying:{progress.get('steps',0)}",
+                                      scope_id=row.get("scope_id",""), run_id=marker.get("run_id",""),
+                                      job_id=jid, task_id=_plain_task_id(row),
+                                      payload=dict(status="running", phase="verifying",
+                                                   steps=progress.get("steps",0)))
                         result["verification"]=verify()
                         if not all(c["ok"] for c in result["verification"]):
                             result.update(ok=False,reason="verification_failed")
@@ -1618,8 +1646,21 @@ def _submit(options, asynchronous, *, expected_job=None, delegation=None):
                         _save(db,previous)
             public=context.scrub_public_session(result,POLICY.memory_isolation)
             with _JOBS_LOCK:
-                record.update(result=public,finished_at=time.time(),proc=None)
+                record["settling"]=True
             _save(db,final)
+        # Publish the terminal event only after the job journal is committed, and
+        # before clearing settling / exposing the terminal result in memory, so
+        # callers/teardown never race a still-open event write while crashes cannot
+        # publish ahead of jobs.sqlite.
+        _record_event(state, event_id=f"{jid}:terminal", scope_id=row.get("scope_id",""),
+                      run_id=marker.get("run_id",""), job_id=jid, task_id=_plain_task_id(row),
+                      payload=dict(status=state, reason=final.get("reason"),
+                                   verification_ok=final.get("verification_ok"),
+                                   budget_exceeded=bool(final.get("budget_exceeded")),
+                                   phase=(final.get("progress") or {}).get("phase")))
+        with _JOBS_LOCK:
+            record.pop("settling",None)
+            record.update(result=public,finished_at=time.time(),proc=None)
         return public
 
     if not asynchronous:
@@ -1860,10 +1901,18 @@ def dsh_get_task(job_id: str, cancel: bool = False, compact: bool = False, scope
         if cancel and row["status"] in ("queued","running"):
             row["status"]="cancelling"
             _save(db,row)
+    if cancel and row.get("status")=="cancelling":
+        _marker = row.get("delegation") or {}
+        _record_event("progress", event_id=f"{job_id}:cancelling", scope_id=row.get("scope_id",""),
+                      run_id=_marker.get("run_id",""), job_id=job_id, task_id=_plain_task_id(row),
+                      payload=dict(status="cancelling"))
     snap=_public(row)
     with _JOBS_LOCK:
         record=_JOBS.get(job_id,{})
         proc=record.get("proc")
+        settling=bool(record.get("settling"))
+        if settling and snap["status"] not in _ACTIVE:
+            snap["status"]="running"
         if "task_preview" in record:
             snap["task_preview"]=record["task_preview"]
         if "result" in record:
@@ -1875,7 +1924,7 @@ def dsh_get_task(job_id: str, cancel: bool = False, compact: bool = False, scope
                 result.pop("diagnostics",None)
                 result["tools_used"]=result.get("tools_used",[])[-8:]
             snap["result"]=result
-        elif row["status"] not in _ACTIVE:
+        elif not settling and row["status"] not in _ACTIVE:
             snap["result_in_memory"]=False
     if cancel and proc is not None and row["status"]=="cancelling":
         _kill_process_tree(proc)
@@ -1911,7 +1960,7 @@ def dsh_jobs(cwd: str="", limit: int=15, active_only: bool=False, scope_id: str=
             jobs.append(context.scrub_public_session(_public(row),POLICY.memory_isolation))
             if len(jobs)>=max(1,min(50,limit)):
                 break
-    return json.dumps(dict(version="2.1.0rc8",max_parallel=_LIMIT,jobs=guard.clean(jobs)),ensure_ascii=False)
+    return json.dumps(dict(version="2.1.0rc9",max_parallel=_LIMIT,jobs=guard.clean(jobs)),ensure_ascii=False)
 
 
 if _EXTENDED:

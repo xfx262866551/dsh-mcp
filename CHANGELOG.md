@@ -2,8 +2,17 @@
 
 本项目遵循语义化版本预发布编号。所有版本均采用 [MIT 许可证](LICENSE)，版权归属 xfx262866551。
 
-## 未发布 / Unreleased — M14 加固
+## 2.1.0rc9（公开预览 / Public Preview）— 插件版本 0.9.0
 
+- **真机实测与并发竞态修复**：修复作业终态锁误吞 `interaction_*` 交互审计事件的问题（`dsh_mcp/events.py`）；在 `dsh_mcp/server.py` 增加 `settling` 保护，兼顾先提交 `jobs.sqlite` 的崩溃一致性与消除 Windows `WinError 32` / `turns=None` 竞态。
+
+- **自主预算与旧配置兼容（M15.2）**：新装（无 `mcp-runtime-config.json`）默认 `read_token_budget=0`、`write_token_budget=0`，即自主模式（仅取消桥接层固定默认上限，仍上报用量）；升级缺少预算字段的旧配置保留原有效上限 `100000 / 300000`；配置损坏或含未知键时以 `status="invalid"` 保守回落 `100000 / 300000`，并返回脱敏 `error`/`warning`，绝不静默放宽为不限。
+- **持久化事件流与长等待（M15.3）**：`tasks.sqlite` 升级至 `SCHEMA_VERSION = 3` 并启用 `PRAGMA journal_mode=WAL` 与 `busy_timeout=15000`（连接超时 15s，热路径不再无谓执行 `BEGIN IMMEDIATE`/DDL）；新增 `dsh_mcp/events.py` 持久化 `seq` 事件流（幂等去重、游标分页、终态锁定、作用域隔离），`append_event` 对 `locked`/`busy` 做有限重试；`dsh_delegate` / `dsh_follow` 支持最长 `120s` 的回合内单次长等待，并行目标只汇总一次终态，旧短轮询参数保持兼容。修复跨作用域 `event_id` 冲突问题：不泄露对方 `seq`，冲突写入显式拒绝 `scope_conflict`。
+- **双向审批与提问状态机（M15.4）**：新增 `dsh_mcp/interactions.py`，持久化审批/提问状态机（pending/approved/denied/answered/expired/cancelled），强制作用域、目录与任务绑定，跨项目或过期答复一律拒绝；跨作用域/目录/任务不匹配统一返回 `ok=False, reason="not_found"` 且不回传目标 `status`/`consumed`（防存在性探测）；`cancel_interactions` 必须显式传入作用域（或 `allow_all_scopes=True`）；拒绝 `nan`/`inf`/`-inf` 等非有限浮点；SQLite `locked`/`busy` 有限重试并返回结构化错误；批准一次性消费（`consume_approval`），重复消费返回 `already_consumed`，状态变化与事件流联动。
+- **执行端能力矩阵与安全重放（M15.5）**：新增 `dsh_mcp/backends.py`，提供 headless（默认启用）/ acp / native 能力矩阵与派发前选择（`auto` 只选已验证执行端，未验证路径需显式启用，绝不静默降级）；显式指定未验证执行端时默认返回 `backend_unverified`，仅在显式传 `allow_unverified=True` 且可用、能力满足时允许并标记 `experimental=True`；`-32002` 归入 `AMBIGUOUS_OUTCOME_CODES`（不视为未送达，写入类保持 `pending_reconcile`）；回环 `Origin` 与 `Host` 按 scheme 默认端口规范化后校验 `(hostname, port)` 完全一致。
+- **恢复与隔离验证（M15.6）**：新增 `tests/test_m15_recovery.py`，覆盖 5 类崩溃点恢复、重复/乱序/缺失/迟到事件注入与同一项目双对话并发隔离。
+- **M15 收口与验收（M15.7 / M15.8）**：`ops/release.py` 白名单纳入 `dsh_mcp/events.py`、`interactions.py`、`backends.py`、5 个 `tests/test_m15_*.py` 与 M15 报告；插件技能与控制台引导同步自主预算语义与单次长等待建议；新增脱敏验收报告 [docs/reports/m15-acceptance.md](docs/reports/m15-acceptance.md) 与可行性报告 [docs/reports/m15-feasibility.md](docs/reports/m15-feasibility.md)。
+- **第三方致谢**：事件分页模型、interaction gate 状态机、执行端重放判定与回环鉴权校验参考并改编自 MIT 许可的 `google-q-dot/dsh-mcp-bridge`（固定提交 `427a3e6a09a44d45fa2dc050119d4a79240129d7`，Copyright (c) 2026 MCP bridge contributors），`dsh_mcp/events.py`、`dsh_mcp/interactions.py`、`dsh_mcp/backends.py` 文件头保留完整逐字 MIT 许可全文（含免责条款）。
 - **CI Release 作业**：`.github/workflows/windows.yml` 的 `on.push` 增加 `tags: ['v*']`，新增 `release` 作业（`needs: verify`、`if: startsWith(github.ref, 'refs/tags/v')`、`permissions: contents: write`），用 `ops.release` 生成干净源码 zip、wheel 与 `SHA256SUMS.txt`，再用 `ops.m0_package` 生成反重力插件目录并打成 `dsh-mcp-antigravity-plugin.zip`，把其 SHA-256 追加进 `SHA256SUMS.txt`，最后用 `softprops/action-gh-release@v2` 发布。原有 `verify` 作业保持不变。
 - **升级文档**：`README.md`、`README.en.md` 补充升级步骤（`pip install -U .` 与 `python -m ops.m0_package <现有插件目录> --upgrade`）；说明旧版回滚读取新版 `mcp-bridge-policy.json` 会 fail-closed 拒绝未知键，`mcp-runtime-config.json` 校验失败时控制台显示显式警告横幅，tag 触发的 GitHub Release 自动附带 wheel、插件 zip 与 SHA256。
 - **测试与发布白名单**：新增 `tests/test_m14.py`（依赖元数据、单一版本来源、插件打包与 `--upgrade`、工作流解析与 `release` 作业、`ops/release.py` 白名单完整性），并把 `tests/test_m14.py` 加入 `ops/release.py` 白名单。

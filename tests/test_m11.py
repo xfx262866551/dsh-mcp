@@ -82,9 +82,12 @@ class RuntimeConfigTests(unittest.TestCase):
         defaults = runtime_config.defaults(self.rules)
         self.assertEqual(defaults["read_token_budget"], 100000)
         self.assertEqual(defaults["write_token_budget"], 300000)
+        fresh = runtime_config.defaults(self.rules, autonomous=True)
+        self.assertEqual((fresh["read_token_budget"], fresh["write_token_budget"]), (0, 0))
         cfg, status = runtime_config.load(self.home, self.rules)
         self.assertEqual(status, "default")
-        self.assertEqual((cfg["read_token_budget"], cfg["write_token_budget"]), (100000, 300000))
+        # M15.2: a fresh install without a config file is autonomous (0 = no bridge default cap).
+        self.assertEqual((cfg["read_token_budget"], cfg["write_token_budget"]), (0, 0))
         self.assertIn("read_token_budget", runtime_config.ALLOWED_KEYS)
         self.assertIn("write_token_budget", runtime_config.ALLOWED_KEYS)
         for bad in (999, 10000001, "100000", 1000.0, True, None):
@@ -93,9 +96,13 @@ class RuntimeConfigTests(unittest.TestCase):
                     runtime_config.validate({key: bad})
         bounds = runtime_config.validate({"read_token_budget": 1000, "write_token_budget": 10000000})
         self.assertEqual((bounds["read_token_budget"], bounds["write_token_budget"]), (1000, 10000000))
+        auto = runtime_config.validate({"read_token_budget": 0, "write_token_budget": 0})
+        self.assertEqual((auto["read_token_budget"], auto["write_token_budget"]), (0, 0))
         snap = runtime_config.snapshot(self.home, self.rules, [], {})
-        self.assertEqual(snap["read_token_budget"], 100000)
-        self.assertEqual(snap["write_token_budget"], 300000)
+        self.assertEqual(snap["read_token_budget"], 0)
+        self.assertEqual(snap["write_token_budget"], 0)
+        self.assertEqual(snap["budget_mode"], "autonomous")
+        self.assertEqual(snap["budget_source"], "default")
 
     def test_legacy_config_without_budget_keys_loads_defaults(self):
         legacy = {
@@ -386,7 +393,7 @@ class UiBudgetTests(unittest.TestCase):
         for html in (page, panel, card):
             self.assertIn('id="cfgReadBudget"', html)
             self.assertIn('id="cfgWriteBudget"', html)
-            self.assertIn('min="1000"', html)
+            self.assertIn('min="0"', html)
             self.assertIn('max="10000000"', html)
             self.assertIn("已完成（超预算）", html)
             self.assertIn("budget_exceeded", html)

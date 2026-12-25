@@ -631,7 +631,7 @@ class StrictIsolationTests(ManagedBase):
         jobs_a = json.loads(b.dsh_jobs(str(self.root), task_id="a"))
         self.assertEqual(len(jobs_a["jobs"]), 1)
         self.assertEqual(jobs_a["jobs"][0]["task_id"], "a")
-        self.assertEqual(jobs_a["version"], "2.1.0rc8")
+        self.assertEqual(jobs_a["version"], "2.1.0rc9")
         jobs_b = json.loads(b.dsh_jobs(str(self.root), task_id="b"))
         self.assertEqual(jobs_b["jobs"][0]["task_id"], "b")
         for response in (jobs_a, jobs_b):
@@ -708,12 +708,12 @@ class PackagingM7Tests(unittest.TestCase):
         english = (ROOT / "README.en.md").read_text(encoding="utf8")
         server = (ROOT / "dsh_mcp/server.py").read_text(encoding="utf8")
         plugin = json.loads((ROOT / "plugins/antigravity/plugin.json").read_text(encoding="utf8"))
-        self.assertIn('version = "2.1.0rc8"', pyproject)
+        self.assertIn('version = "2.1.0rc9"', pyproject)
         self.assertIn('"mcp-types>=2.3,<3"', pyproject)
         self.assertIn('"pywin32>=311; sys_platform == \'win32\'"', pyproject)
-        self.assertIn("2.1.0rc8", readme)
-        self.assertIn("2.1.0rc8", english)
-        self.assertIn('version="2.1.0rc8"', server)
+        self.assertIn("2.1.0rc9", readme)
+        self.assertIn("2.1.0rc9", english)
+        self.assertIn('version="2.1.0rc9"', server)
         self.assertEqual(plugin["version"], "0.9.0")
 
 

@@ -9,7 +9,7 @@
 
 [English](README.en.md) · [Releases](https://github.com/xfx262866551/dsh-mcp/releases) · [变更记录](CHANGELOG.md) · [贡献指南](CONTRIBUTING.md) · [安全说明](SECURITY.md) · [许可证](LICENSE)
 
-> 当前版本：`2.1.0rc8`（Antigravity 插件 `0.9.0`） · 开源协议：MIT
+> 当前版本：`2.1.0rc9`（Antigravity 插件 `0.9.0`） · 开源协议：MIT
 
 ---
 
@@ -107,6 +107,7 @@ python -m ops.m0_package <现有插件目录> --upgrade
 
 - 通过 Antigravity 内嵌控制台实时编辑，保存在 `DSH_HOME/mcp-runtime-config.json`，不改动 DSH 原生配置，无需重启即可生效。
 - 支持配置权限模式、Superagent、会话与压缩模式、推理强度、默认只读/写入 token 预算、模型权重队列（按权重优先选择未冷却模型，失败自动顺延）及 `follow_host_cwd` 自动放行当前项目目录。
+- 全新安装默认读写预算为 `0/0`（自主无桥接固定上限），损坏/非法配置会保守回落至 `100000/300000` 并显示警告横幅。
 - 当任务已完成并拿到最终结果但略超软预算时，标记为 `completed` 并附加 `budget_exceeded: true` 告警；运行中超预算仍会立即停止。
 
 </details>

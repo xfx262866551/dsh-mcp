@@ -7,9 +7,11 @@ from pathlib import Path
 import re
 import time
 
-from . import policy, pricing, runtime_config, scope
+from . import events, policy, pricing, runtime_config, scope
 
 TOOLS = {"dsh_ready", "dsh_delegate", "dsh_follow"}
+MAX_WAIT = 120
+EVENT_LIMIT = 50
 
 
 def digest(value):
@@ -22,6 +24,22 @@ def fail(reason, **extra):
 
 def encode(value):
     return json.dumps(policy.clean(value), ensure_ascii=False)
+
+
+def _store(b):
+    return getattr(b, "_STORE", None)
+
+
+def _record(b, event_id, kind, **fields):
+    """Best-effort event write; persistence failures stay diagnostic and never block tasks."""
+    store = _store(b)
+    if store is None:
+        return dict(ok=False, reason="no_store")
+    try:
+        return events.append_event(store, event_id=event_id, kind=kind, **fields)
+    except Exception as exc:
+        events._note(f"{type(exc).__name__}: {exc}")
+        return dict(ok=False, reason="write_failed", error=type(exc).__name__)
 
 
 def project(b, cwd, tag):
@@ -62,8 +80,10 @@ def ready(b, cwd, tag):
         worktree=bool(b.POLICY.worktree_root),
         native_inventory=b._EXTENDED,
         compaction=rt["context_compact_mode"],
-        read_token_budget=rt.get("read_token_budget", runtime_config.DEFAULT_READ_TOKEN_BUDGET),
-        write_token_budget=rt.get("write_token_budget", runtime_config.DEFAULT_WRITE_TOKEN_BUDGET),
+        read_token_budget=rt.get("read_token_budget", runtime_config.AUTO_TOKEN_BUDGET),
+        write_token_budget=rt.get("write_token_budget", runtime_config.AUTO_TOKEN_BUDGET),
+        budget_mode=rt.get("budget_mode", "autonomous"),
+        budget_source=rt.get("budget_source", "default"),
     )
     if not has_models:
         info["reason"] = "no_allowed_provider"
@@ -146,9 +166,12 @@ def status(b, tag, run):
     jobs = [job_summary(b,row,tag) for row in rows]
     count = rows[0]["delegation"]["count"]
     pending = any(j["status"] in b._ACTIVE for j in jobs)
+    terminal_count = sum(1 for j in jobs if j["status"] not in b._ACTIVE)
     complete = len(rows)==count and all(j["status"]=="completed" for j in jobs)
+    summary_ready = len(rows)==count and terminal_count==count
     known = sum(j["tokens"] or 0 for j in jobs)
     return dict(ok=True,run_id=run,jobs=jobs,expected=count,pending=pending,
+                terminal_count=terminal_count,summary_ready=summary_ready,
                 outcome="partial_submission" if len(rows)!=count else "running" if pending else
                         "completed" if complete else "needs_review",
                 reported_non_cached_tokens=known if any(j["tokens"] is not None for j in jobs) else None,
@@ -156,18 +179,65 @@ def status(b, tag, run):
                 next="dsh_follow" if pending else "review_results_and_checks" if complete else "inspect_before_retry")
 
 
-async def follow(b, tag, run, seconds):
-    if not 0 <= seconds <= 20:
+def _summary_kind(report):
+    outcome = report.get("outcome")
+    if outcome == "completed":
+        return "completed"
+    if outcome == "cancelled":
+        return "cancelled"
+    return "failed"
+
+
+def _summarize(b, tag, run, report):
+    if not report.get("ok") or not report.get("summary_ready"):
+        return
+    jobs = report.get("jobs") or []
+    payload = dict(outcome=report.get("outcome"), expected=report.get("expected"),
+                   terminal_count=report.get("terminal_count"),
+                   jobs=[dict(job_id=j.get("job_id"), status=j.get("status"),
+                              verification=j.get("verification")) for j in jobs[:8]])
+    _record(b, f"{run}:summary", _summary_kind(report), scope_id=tag, run_id=run,
+            job_id="", task_id="", payload=payload)
+
+
+async def follow(b, tag, run, seconds, after_seq=0):
+    if not 0 <= seconds <= MAX_WAIT:
         return fail("invalid_wait")
+    try:
+        cursor = max(0, int(after_seq or 0))
+    except (TypeError, ValueError):
+        return fail("invalid_cursor")
     deadline = time.monotonic()+seconds
     delay = .2
     while True:
         report = await asyncio.to_thread(status,b,tag,run)
         left = deadline-time.monotonic()
         if not report.get("pending") or left <= 0:
-            return report
+            break
         await asyncio.sleep(min(left,delay))
         delay = min(1.5,delay*1.6)
+    if report.get("ok"):
+        _summarize(b, tag, run, report)
+        store = _store(b)
+        if store is None:
+            report.update(after_seq=cursor, events=[], next_seq=cursor, has_more=False,
+                          last_seq=cursor)
+            return report
+        try:
+            page = events.read_events(store, after_seq=cursor, limit=EVENT_LIMIT,
+                                      run_id=run, scope_id=tag)
+            if page.get("error"):
+                report["events_error"] = page["error"]
+            report.update(after_seq=page.get("next_seq", cursor),
+                          events=page.get("events", []),
+                          next_seq=page.get("next_seq", cursor),
+                          has_more=bool(page.get("has_more")),
+                          last_seq=page.get("last_seq", cursor))
+        except Exception as exc:
+            events._note(f"{type(exc).__name__}: {exc}")
+            report.update(after_seq=cursor, events=[], next_seq=cursor, has_more=False,
+                          last_seq=cursor, events_error=type(exc).__name__)
+    return report
 
 
 def submit(b, cwd, tag, goal, parallel, previous, request_id, write, files, budget, mode, repairs):
@@ -180,13 +250,15 @@ def submit(b, cwd, tag, goal, parallel, previous, request_id, write, files, budg
         return fail("invalid_plan")
     rt_cfg, _rt_status = runtime_config.load(b.DSH_HOME, b.POLICY)
     if budget == 0:
+        # Tool parameter 0 keeps its meaning: use the live config. A configured value of 0 is
+        # autonomous mode (no bridge default cap), so the task runs unlimited (token_budget=0).
         if write:
-            budget = int(rt_cfg.get("write_token_budget") or runtime_config.DEFAULT_WRITE_TOKEN_BUDGET)
+            budget = int(rt_cfg.get("write_token_budget", runtime_config.DEFAULT_WRITE_TOKEN_BUDGET))
         else:
-            read_default = int(rt_cfg.get("read_token_budget") or runtime_config.DEFAULT_READ_TOKEN_BUDGET)
+            read_default = int(rt_cfg.get("read_token_budget", runtime_config.DEFAULT_READ_TOKEN_BUDGET))
             # Each parallel read gets its own configured default budget.
-            budget = read_default * count if count > 1 else read_default
-    if not count<=budget<=10**9:
+            budget = read_default * count if count > 1 and read_default > 0 else read_default
+    if budget < 0 or (budget > 0 and not count<=budget<=10**9):
         return fail("invalid_plan")
     if parallel and (write or files or previous or repairs):
         return fail("parallel_requires_independent_reads")
@@ -228,6 +300,8 @@ def submit(b, cwd, tag, goal, parallel, previous, request_id, write, files, budg
         if not response.get("job_id"):
             return dict(response,run_id=run,accepted=accepted)
         accepted.append(response["job_id"])
+    _record(b, f"{run}:queued", "queued", scope_id=tag, run_id=run, job_id="", task_id="",
+            payload=dict(expected=count, write=bool(write), mode=mode))
     return dict(ok=True,run_id=run)
 
 
@@ -249,26 +323,30 @@ def register(b):
         Add up to two independent read-only goals to run concurrently. For the same task pass its latest
         completed job_id as continue_from. Identical requests reuse jobs. A fresh request_id starts distinct
         work. Use write only for authorized project edits. verify_files checks relative files. Soft budget
-        shared across jobs; 0 uses the live config default (write_token_budget for writes, read_token_budget
-        per read goal for parallel reads). auto favors priced reads, default for edits. Follow pending runs
-        with dsh_follow."""
-        if not 0 <= wait_seconds <= 20:
+        shared across jobs; 0 uses the live config (write_token_budget for writes, read_token_budget
+        per read goal for parallel reads; a configured 0 means autonomous, no bridge default cap).
+        auto favors priced reads, default for edits. Follow pending runs with dsh_follow;
+        wait_seconds accepts 0-120 and long runs converge faster with a single long wait."""
+        if not 0 <= wait_seconds <= MAX_WAIT:
             return encode(fail("invalid_wait"))
         try:
             reply = await asyncio.to_thread(submit,b,cwd,scope_id,goal,parallel_goals or [],
                 continue_from,request_id,write,verify_files or [],token_budget,strategy,max_repairs)
             if not reply.get("ok"):
                 return encode(reply)
-            return encode(await follow(b,scope_id,reply["run_id"],wait_seconds))
+            return encode(await follow(b,scope_id,reply["run_id"],wait_seconds,0))
         except policy.Denied:
             return encode(fail("policy_denied"))
         except Exception:
             return encode(fail("submission_uncertain",next="Inspect jobs. Never retry under a different ID."))
 
     @b.mcp.tool()
-    async def dsh_follow(run_id: str, scope_id: str, wait_seconds: int=10) -> str:
-        """Wait 0-20 seconds for this run. Inspect each status, text and verification; ok means query succeeded."""
+    async def dsh_follow(run_id: str, scope_id: str, wait_seconds: int=10, after_seq: int=0) -> str:
+        """Wait 0-120 seconds for this run; returns as soon as every job is terminal or the wait expires.
+        Pass after_seq to receive incremental events, next_seq and has_more. For long runs prefer one call
+        with wait_seconds=60-120 instead of repeated 5-10 second polls. Inspect each status, text and
+        verification; ok means query succeeded."""
         try:
-            return encode(await follow(b,scope_id,run_id,wait_seconds))
+            return encode(await follow(b,scope_id,run_id,wait_seconds,after_seq))
         except Exception:
             return encode(fail("inspection_failed"))

@@ -9,7 +9,7 @@ A Windows-only MCP bridge connecting trusted local MCP clients (such as Antigrav
 
 [中文](README.md) · [Releases](https://github.com/xfx262866551/dsh-mcp/releases) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [License](LICENSE)
 
-> Current version: `2.1.0rc8` (Antigravity plugin `0.9.0`) · License: MIT
+> Current version: `2.1.0rc9` (Antigravity plugin `0.9.0`) · License: MIT
 
 ---
 
@@ -107,6 +107,7 @@ The default policy allows **read-only** access to the launch directory and defau
 
 - Managed from the embedded Antigravity console and stored in `DSH_HOME/mcp-runtime-config.json` without touching native DSH config. Changes reload live.
 - Controls permission mode, Superagent, session/compaction modes, reasoning effort, default read/write token budgets, provider/model weight queue (prefers highest-weight healthy models with cooldown failover), and `follow_host_cwd`.
+- A fresh install defaults to `0/0` read/write budgets (autonomous, no bridge-imposed cap); a corrupt or invalid config falls back conservatively to `100000/300000` and shows a warning banner.
 - Completed runs that slightly exceed a soft token budget return `completed` with `budget_exceeded: true`; in-flight budget overruns stop immediately.
 
 </details>

@@ -17,7 +17,8 @@ GUIDANCE = (
     "default to calling dsh_ready with this cwd and scope first, then dsh_delegate; still respect explicit "
     "user opt-outs, data boundaries, permissions and spending limits. "
     "If dsh_delegate exists, check dsh_ready, delegate concrete goals, use continue_from only for a clear "
-    "follow-up, then dsh_follow until terminal. Inspect outputs and verify before reporting. "
+    "follow-up, then wait for the run with a single bounded dsh_follow (long wait_seconds plus the "
+    "after_seq cursor, not repeated short polls). Inspect outputs and verify before reporting. "
     "Never repeat uncertain work or raise permissions. Otherwise use dsh-delegate skill and available "
     "scoped tools. Never guess a missing binding."
 )

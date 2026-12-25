@@ -153,15 +153,15 @@ function renderConfigRows(cfgData){
   $('#cfgSuper').checked=!!cfgData.superagent;
   $('#cfgSession').value=cfgData.session_mode;
   $('#cfgCompact').value=cfgData.context_compact_mode;
-  const rb=$('#cfgReadBudget');if(rb)rb.value=cfgData.read_token_budget??cfgData.config.read_token_budget??100000;
-  const wb=$('#cfgWriteBudget');if(wb)wb.value=cfgData.write_token_budget??cfgData.config.write_token_budget??300000;
+  const rb=$('#cfgReadBudget');if(rb)rb.value=cfgData.read_token_budget??cfgData.config.read_token_budget??0;
+  const wb=$('#cfgWriteBudget');if(wb)wb.value=cfgData.write_token_budget??cfgData.config.write_token_budget??0;
   const ps=$('#cfgPreset');if(ps){ps.replaceChildren();ps.append(new Option('跟随 DSH 默认'+(cfgData.dsh_agent_preset?' ('+cfgData.dsh_agent_preset+')':''),''));for(const p of cfgData.agent_presets||[]){ps.append(new Option(p.label+' ('+p.id+')',p.id))}ps.value=cfgData.config.agent_preset||''}
   const fc=$('#cfgFollowCwd');if(fc){fc.checked=!!cfgData.follow_host_cwd;const rw=$('#cfgRootsWrap');if(rw)rw.hidden=fc.checked;fc.onchange=()=>{if(rw)rw.hidden=fc.checked}}
   const rt=$('#cfgRoots');if(rt&&Array.isArray(cfgData.policy_roots))rt.value=cfgData.policy_roots.join('\n');
   const top=cfgData.active_primary&&cfgData.active_primary.provider?cfgData.active_primary.provider+'/'+cfgData.active_primary.model:'无可用模型';
   const allowTip=cfgData.policy_providers&&cfgData.policy_providers.length?'策略白名单：'+cfgData.policy_providers.join(', '):'仅默认服务商';
   $('#cfgStatus').textContent='状态：'+cfgData.status+' · DSH 桌面权限：'+(cfgData.dsh_permission||'未知')+' · 生效权限：'+cfgData.effective_permission+(cfgData.superagent?' (Superagent)':'')+' · 当前主选：'+top+' · '+allowTip;
-  const cw=$('#cfgWarning');if(cw){const bad=cfgData.status==='invalid';cw.hidden=!bad;if(bad)cw.textContent='实时配置校验失败，已降级为默认配置。原因：'+(cfgData.error||'配置内容无效')+'。处理建议：'+(cfgData.warning||'修正配置文件后重新保存。')}
+  const cw=$('#cfgWarning');if(cw){const bad=cfgData.status==='invalid';cw.hidden=!bad;if(bad)cw.textContent='实时配置校验失败，已回退保守预算 100000/300000（非新装默认 0/0）。原因：'+(cfgData.error||'配置内容无效')+'。处理建议：'+(cfgData.warning||'修正配置文件后重新保存。')}
   const qmap=new Map((cfgData.config.queue||[]).map(x=>[x.provider+'::'+x.model,x]));
   const tb=$('#cfgQueue');tb.replaceChildren();
   for(const m of cfgData.discovered||[]){
@@ -193,8 +193,8 @@ async function saveConfig(){
   });
   const followHost=$('#cfgFollowCwd')?$('#cfgFollowCwd').checked:false;
   const roots=(!followHost&&$('#cfgRoots'))?$('#cfgRoots').value.split(/\r?\n/).map(s=>s.trim()).filter(Boolean):undefined;
-  const readBudget=Math.max(1000,Math.min(10000000,parseInt($('#cfgReadBudget')?.value,10)||100000));
-  const writeBudget=Math.max(1000,Math.min(10000000,parseInt($('#cfgWriteBudget')?.value,10)||300000));
+  const readBudget=budgetValue('#cfgReadBudget',100000);
+  const writeBudget=budgetValue('#cfgWriteBudget',300000);
   const config={permission_mode:$('#cfgPerm').value,superagent:$('#cfgSuper').checked,follow_host_cwd:followHost,agent_preset:$('#cfgPreset')?$('#cfgPreset').value:'',session_mode:$('#cfgSession').value,context_compact_mode:$('#cfgCompact').value,read_token_budget:readBudget,write_token_budget:writeBudget,queue};
   if(roots&&roots.length)config.roots=roots;
   try{

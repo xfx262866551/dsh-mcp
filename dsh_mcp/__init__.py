@@ -2,7 +2,7 @@
 from importlib.metadata import PackageNotFoundError, version as _distribution_version
 
 # Single source of truth for the package and bundled plugin versions.
-FALLBACK_VERSION = "2.1.0rc8"
+FALLBACK_VERSION = "2.1.0rc9"
 
 try:
     __version__ = _distribution_version("dsh-mcp")

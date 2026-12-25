@@ -10,17 +10,18 @@ import tempfile
 from zipfile import ZipFile, ZIP_DEFLATED
 
 ROOT = Path(__file__).resolve().parents[1]
-MODULES = """__init__ __main__ capabilities context dashboard dashboard_ui delegation panel panel_ui discovery execution policy pricing runtime_config scheduler
+MODULES = """__init__ __main__ backends capabilities context dashboard dashboard_ui delegation events
+interactions panel panel_ui discovery execution policy pricing runtime_config scheduler
 scope server sessions transport verification worktrees repair""".split()
 FILES = """README.md README.en.md CHANGELOG.md LICENSE CONTRIBUTING.md SECURITY.md pyproject.toml .gitignore
 .github/workflows/windows.yml examples/mcp-bridge-policy.json examples/mcp-prices.json
-examples/stdio.json docs/reports/m21.md docs/reports/m22.md docs/reports/m3.md docs/reports/m4.md docs/reports/m5.md examples/worktree-policy.json examples/repair-policy.json docs/reports/m6.md examples/context-policy.json docs/reports/m7.md docs/reports/m8.md docs/reports/m9.md docs/reports/m95.md docs/reports/m10.md
+examples/stdio.json docs/reports/m21.md docs/reports/m22.md docs/reports/m3.md docs/reports/m4.md docs/reports/m5.md examples/worktree-policy.json examples/repair-policy.json docs/reports/m6.md examples/context-policy.json docs/reports/m7.md docs/reports/m8.md docs/reports/m9.md docs/reports/m95.md docs/reports/m10.md docs/reports/m15-feasibility.md docs/reports/m15-acceptance.md
 plugins/antigravity/serve.py plugins/antigravity/context.py plugins/antigravity/hooks.json
 plugins/antigravity/plugin.json plugins/antigravity/skills/dsh-delegate/SKILL.md""".split()
 FILES += [f"dsh_mcp/{name}.py" for name in MODULES]
 FILES += [f"ops/{name}.py" for name in
           "m0_package m0_probe m0_local m1_local m21_trial m22_trial m4_compare m5_trial m6_trial m7_trial m10_trial release installed_smoke".split()]
-FILES += [f"tests/test_{name}.py" for name in "bridge discovery m0 m1 m2 m22 m3 m4 m5 m6 m65 m7 m8 m9 m10 m11 m14".split()]
+FILES += [f"tests/test_{name}.py" for name in "bridge discovery m0 m1 m2 m22 m3 m4 m5 m6 m65 m7 m8 m9 m10 m11 m14 m15_budget m15_events m15_interactions m15_backends m15_recovery".split()]
 PRIVATE = re.compile(r"(?i)(?:[a-z]:[\\/]+users[\\/]+(?!public)|-----BEGIN [A-Z ]*PRIVATE KEY|"
                      r"(?:gh[pousr]_|github_pat_|sk-)[a-z0-9_-]{20,}|"
                      r"(?:api[_-]?key|password|token)[\"']?\s*[:=]\s*[\"'][a-z0-9_\-./+]{24,})")

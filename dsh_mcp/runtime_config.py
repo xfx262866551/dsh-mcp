@@ -26,6 +26,12 @@ ALLOWED_KEYS = frozenset({
     "write_token_budget",
     "queue",
 })
+# Budget semantics (M15.2):
+#   0                -> autonomous: no bridge-imposed default cap; usage is still reported.
+#   MIN..MAX integer -> explicit soft cap checked against reported usage (never a bill hard limit).
+# The legacy positive defaults are kept for upgraded configs that lack the fields and for
+# explicit console values, so existing effective limits are never silently relaxed.
+AUTO_TOKEN_BUDGET = 0
 DEFAULT_READ_TOKEN_BUDGET = 100000
 DEFAULT_WRITE_TOKEN_BUDGET = 300000
 MIN_TOKEN_BUDGET = 1000
@@ -77,7 +83,17 @@ def _preset_label(child: Path) -> str:
     return child.name
 
 
-def defaults(rules) -> dict:
+def budget_valid(value) -> bool:
+    """0 means autonomous (no bridge default cap); otherwise a bounded positive soft cap."""
+    return type(value) is int and (
+        value == AUTO_TOKEN_BUDGET or MIN_TOKEN_BUDGET <= value <= MAX_TOKEN_BUDGET
+    )
+
+
+def defaults(rules, autonomous: bool = False) -> dict:
+    """Config defaults. autonomous=True is the fresh-install (no file) autonomous mode."""
+    read_budget = AUTO_TOKEN_BUDGET if autonomous else DEFAULT_READ_TOKEN_BUDGET
+    write_budget = AUTO_TOKEN_BUDGET if autonomous else DEFAULT_WRITE_TOKEN_BUDGET
     return {
         "permission_mode": rules.maximum,
         "superagent": False,
@@ -85,8 +101,8 @@ def defaults(rules) -> dict:
         "agent_preset": "",
         "session_mode": rules.memory_isolation,
         "context_compact_mode": rules.context_compact_mode,
-        "read_token_budget": DEFAULT_READ_TOKEN_BUDGET,
-        "write_token_budget": DEFAULT_WRITE_TOKEN_BUDGET,
+        "read_token_budget": read_budget,
+        "write_token_budget": write_budget,
         "queue": [],
     }
 
@@ -127,11 +143,11 @@ def validate(raw, rules=None) -> dict:
     if not isinstance(compact, str) or compact not in COMPACT_MODES:
         raise ValueError("Invalid context_compact_mode")
     read_budget = raw.get("read_token_budget", base["read_token_budget"])
-    if type(read_budget) is not int or not MIN_TOKEN_BUDGET <= read_budget <= MAX_TOKEN_BUDGET:
-        raise ValueError("read_token_budget must be an integer between 1000 and 10000000")
+    if not budget_valid(read_budget):
+        raise ValueError("read_token_budget must be 0 (autonomous) or an integer between 1000 and 10000000")
     write_budget = raw.get("write_token_budget", base["write_token_budget"])
-    if type(write_budget) is not int or not MIN_TOKEN_BUDGET <= write_budget <= MAX_TOKEN_BUDGET:
-        raise ValueError("write_token_budget must be an integer between 1000 and 10000000")
+    if not budget_valid(write_budget):
+        raise ValueError("write_token_budget must be 0 (autonomous) or an integer between 1000 and 10000000")
     queue_raw = raw.get("queue", base["queue"])
     if not isinstance(queue_raw, list) or len(queue_raw) > MAX_QUEUE:
         raise ValueError("queue must be a list of up to 64 entries")
@@ -199,10 +215,13 @@ def load_report(home, rules) -> tuple[dict, str, str, str]:
 
     status is 'configured'|'default'|'invalid'. When validation fails the readable,
     secret-free error explains the downgrade and warning states that defaults are active.
+    A missing file (fresh install) reports status='default' with autonomous budgets (0).
+    An unreadable or invalid file falls back conservatively to the legacy positive caps,
+    never silently to unlimited.
     """
     path = config_path(home)
     if not path.exists():
-        return defaults(rules), "default", "", ""
+        return defaults(rules, autonomous=True), "default", "", ""
     try:
         if not path.is_absolute() or not discovery.local(path):
             return defaults(rules), "invalid", "Runtime config path is not a safe local file", INVALID_WARNING
@@ -381,6 +400,9 @@ def snapshot(home, rules, discovered_providers: list[dict], default_cfg: dict, c
             })
     active_p, active_m, active_e = resolve_primary(cfg, available, default_cfg, rules, cooldowns=cooldowns)
     ranked = ordered_queue(cfg, available=set(available), cooldowns=cooldowns)
+    read_budget = cfg.get("read_token_budget", DEFAULT_READ_TOKEN_BUDGET)
+    write_budget = cfg.get("write_token_budget", DEFAULT_WRITE_TOKEN_BUDGET)
+    autonomous = read_budget == AUTO_TOKEN_BUDGET and write_budget == AUTO_TOKEN_BUDGET
     return {
         "status": status,
         "error": error,
@@ -396,8 +418,10 @@ def snapshot(home, rules, discovered_providers: list[dict], default_cfg: dict, c
         "agent_presets": meta["agent_presets"],
         "session_mode": cfg.get("session_mode") or rules.memory_isolation,
         "context_compact_mode": cfg.get("context_compact_mode") or rules.context_compact_mode,
-        "read_token_budget": cfg.get("read_token_budget", DEFAULT_READ_TOKEN_BUDGET),
-        "write_token_budget": cfg.get("write_token_budget", DEFAULT_WRITE_TOKEN_BUDGET),
+        "read_token_budget": read_budget,
+        "write_token_budget": write_budget,
+        "budget_mode": "autonomous" if autonomous else "limited",
+        "budget_source": {"default": "default", "configured": "configured"}.get(status, "fallback"),
         "active_primary": (
             {"provider": active_p, "model": active_m, "reasoningEffort": active_e}
             if active_p else {}

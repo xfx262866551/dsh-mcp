@@ -57,8 +57,9 @@ dialog::backdrop{background:#11233a55}dialog h2{font-size:20px;overflow-wrap:any
 <label>DSH 模式预设 <select id="cfgPreset"><option value="">跟随 DSH 默认</option></select></label>
 <label>会话模式 <select id="cfgSession"><option value="compat">兼容 (compat)</option><option value="strict">严格隔离 (strict)</option></select></label>
 <label>上下文压缩 <select id="cfgCompact"><option value="off">关闭 (off)</option><option value="hint">仅提示 (hint)</option><option value="require">达阈值需摘要 (require)</option><option value="auto">自动摘要 (auto)</option></select></label>
-<label>默认只读预算 (token) <input type="number" id="cfgReadBudget" min="1000" max="10000000" step="1000" style="width:130px"></label>
-<label>默认写入预算 (token) <input type="number" id="cfgWriteBudget" min="1000" max="10000000" step="1000" style="width:130px"></label>
+<label>默认只读预算 (token) <input type="number" id="cfgReadBudget" min="0" max="10000000" step="1000" style="width:130px" title="0 = 不设桥接固定上限，仍记录实耗" oninput="budgetHint()"></label>
+<label>默认写入预算 (token) <input type="number" id="cfgWriteBudget" min="0" max="10000000" step="1000" style="width:130px" title="0 = 不设桥接固定上限，仍记录实耗" oninput="budgetHint()"></label>
+<small id="cfgBudgetHint">0 = 不设桥接固定上限，仍记录实耗；清空输入框将按保守默认值 100000/300000 处理（非新装默认 0/0）；1000–10000000 为显式软上限（按回传用量检查，非账单硬上限）。</small>
 </div>
 <label style="display:block;margin:12px 0 6px"><input type="checkbox" id="cfgFollowCwd"> 自动放行当前打开的项目目录（反重力开哪个项目就放行哪个，免手填 roots）</label>
 <label id="cfgRootsWrap" style="display:block;margin:6px 0 6px">高级白名单目录（roots，每行一个本地绝对路径，仅在关闭上方自动放行时生效）<textarea id="cfgRoots" rows="3" style="display:block;width:100%;margin-top:6px;font-family:monospace;padding:8px 10px;border-radius:7px;border:1px solid #dae1eb" placeholder="E:\Projects\MyApp"></textarea></label>
@@ -73,9 +74,15 @@ const $=s=>document.querySelector(s), fmt=x=>x==null?'—':x.toLocaleString('zh-
 clock=t=>new Date(t*1000).toLocaleTimeString('zh-CN',{hour12:false}),
 date=t=>new Date(t*1000).toLocaleDateString('zh-CN')+' '+clock(t),
 esc=x=>String(x).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;'),
+budgetValue=(id,legacy)=>{const v=parseInt($(id)?.value,10);return Number.isNaN(v)?legacy:(v===0?0:Math.max(1000,Math.min(10000000,v)))},
 labels=new Map(Object.entries({completed:'已完成',running:'运行中',queued:'排队中',failed:'失败',cancelled:'已取消',interrupted:'已中断',cancelling:'取消中',draining:'收尾中',active:'可继续',archived:'已归档'})),
 colors=['#10867c','#416bd1','#cc4a44','#98a7bb'], groups=['已完成','进行中','异常','其他'],
 group=s=>['completed','active'].includes(s)?0:['running','queued','draining','cancelling'].includes(s)?1:['failed','interrupted'].includes(s)?2:3;
+function budgetHint(){
+ const h=$('#cfgBudgetHint');if(!h)return;
+ const empty=[$('#cfgReadBudget'),$('#cfgWriteBudget')].some(el=>el&&el.value.trim()==='');
+ h.textContent=empty?'输入框已清空：保存时将按保守默认值 100000/300000 处理（非新装默认 0/0）。':'0 = 不设桥接固定上限，仍记录实耗；清空输入框将按保守默认值 100000/300000 处理（非新装默认 0/0）；1000–10000000 为显式软上限（按回传用量检查，非账单硬上限）。';
+}
 let page=0,tab=0,data=null,timer,busy=false;
 let secret=location.hash.slice(1);
 if(secret){sessionStorage.setItem('access',secret);history.replaceState(null,'','/')}else secret=sessionStorage.getItem('access');
@@ -173,15 +180,15 @@ async function loadConfig(){
    $('#cfgSuper').checked=!!cfgData.superagent;
     $('#cfgSession').value=cfgData.session_mode;
     $('#cfgCompact').value=cfgData.context_compact_mode;
-    const rb=$('#cfgReadBudget');if(rb)rb.value=cfgData.read_token_budget??cfgData.config.read_token_budget??100000;
-    const wb=$('#cfgWriteBudget');if(wb)wb.value=cfgData.write_token_budget??cfgData.config.write_token_budget??300000;
+    const rb=$('#cfgReadBudget');if(rb)rb.value=cfgData.read_token_budget??cfgData.config.read_token_budget??0;
+    const wb=$('#cfgWriteBudget');if(wb)wb.value=cfgData.write_token_budget??cfgData.config.write_token_budget??0;
    const ps=$('#cfgPreset');if(ps){ps.replaceChildren();ps.append(new Option('跟随 DSH 默认'+(cfgData.dsh_agent_preset?' ('+cfgData.dsh_agent_preset+')':''),''));for(const p of cfgData.agent_presets||[]){ps.append(new Option(p.label+' ('+p.id+')',p.id))}ps.value=cfgData.config.agent_preset||''}
    const fc=$('#cfgFollowCwd');if(fc){fc.checked=!!cfgData.follow_host_cwd;const rw=$('#cfgRootsWrap');if(rw)rw.hidden=fc.checked;fc.onchange=()=>{if(rw)rw.hidden=fc.checked}}
    const rt=$('#cfgRoots');if(rt&&Array.isArray(cfgData.policy_roots))rt.value=cfgData.policy_roots.join('\n');
    const top=cfgData.active_primary&&cfgData.active_primary.provider?cfgData.active_primary.provider+'/'+cfgData.active_primary.model:'无可用模型';
    const allowTip=cfgData.policy_providers&&cfgData.policy_providers.length?'策略白名单：'+cfgData.policy_providers.join(', '):'仅默认服务商';
    $('#cfgStatus').textContent='状态：'+cfgData.status+' · DSH 桌面权限：'+(cfgData.dsh_permission||'未知')+' · 生效权限：'+cfgData.effective_permission+(cfgData.superagent?' (Superagent)':'')+' · 当前主选：'+top+' · '+allowTip;
-   const cw=$('#cfgWarning');if(cw){const bad=cfgData.status==='invalid';cw.hidden=!bad;if(bad)cw.textContent='实时配置校验失败，已降级为默认配置。原因：'+(cfgData.error||'配置内容无效')+'。处理建议：'+(cfgData.warning||'修正配置文件后重新保存。')}
+    const cw=$('#cfgWarning');if(cw){const bad=cfgData.status==='invalid';cw.hidden=!bad;if(bad)cw.textContent='实时配置校验失败，已回退保守预算 100000/300000（非新装默认 0/0）。原因：'+(cfgData.error||'配置内容无效')+'。处理建议：'+(cfgData.warning||'修正配置文件后重新保存。')}
    const qmap=new Map((cfgData.config.queue||[]).map(x=>[x.provider+'::'+x.model,x]));
    const tb=$('#cfgQueue');tb.replaceChildren();
    for(const m of cfgData.discovered||[]){
@@ -202,8 +209,8 @@ async function saveConfig(){
  });
   const followHost=$('#cfgFollowCwd')?$('#cfgFollowCwd').checked:false;
   const roots=(!followHost&&$('#cfgRoots'))?$('#cfgRoots').value.split(/\r?\n/).map(s=>s.trim()).filter(Boolean):undefined;
-  const readBudget=Math.max(1000,Math.min(10000000,parseInt($('#cfgReadBudget')?.value,10)||100000));
-  const writeBudget=Math.max(1000,Math.min(10000000,parseInt($('#cfgWriteBudget')?.value,10)||300000));
+  const readBudget=budgetValue('#cfgReadBudget',100000);
+  const writeBudget=budgetValue('#cfgWriteBudget',300000);
   const body={permission_mode:$('#cfgPerm').value,superagent:$('#cfgSuper').checked,follow_host_cwd:followHost,agent_preset:$('#cfgPreset')?$('#cfgPreset').value:'',session_mode:$('#cfgSession').value,context_compact_mode:$('#cfgCompact').value,read_token_budget:readBudget,write_token_budget:writeBudget,queue};
  if(roots&&roots.length)body.roots=roots;
  try{
