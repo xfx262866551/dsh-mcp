@@ -1,8 +1,9 @@
-"""Read-only local dashboard. Never start the executor or migrate its databases."""
+"""Local dashboard. Reads never start the executor or migrate its databases."""
 import argparse
 from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 from pathlib import Path
 import re
 import secrets
@@ -10,10 +11,159 @@ import sqlite3
 import time
 import webbrowser
 
-from . import __version__, discovery, policy, runtime_config, scope, updates, version_info
+from . import __version__, discovery, history, policy, runtime_config, scope, updates, version_info
 from .dashboard_ui import PAGE
 
 LIMIT = 500
+PLUGIN_ENV_KEYS = ("DSH_MCP_NODE", "DSH_MCP_CLI_JS", "DSH_MCP_POLICY",
+                   "DSH_MCP_CODEX_EXE", "DSH_MCP_HOME", "DSH_MCP_ROOT")
+HEALTH_ERROR_LIMIT = 120
+
+
+def _load_plugin_env(plugin_root=None):
+    """Fill missing whitelisted environment variables from the local plugin mcp.json only."""
+    applied = {}
+    try:
+        base = (Path(plugin_root) if plugin_root is not None
+                else Path.home() / ".gemini" / "config" / "plugins" / "dsh-delegate")
+        path = base if base.is_file() or base.suffix.lower() == ".json" else base / "mcp.json"
+        if not path.is_absolute():
+            path = path.resolve()
+        if path.resolve() != path.absolute() or not discovery.local(path):
+            return applied
+        if not path.is_file() or path.stat().st_size > 65536:
+            return applied
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        if not isinstance(data, dict):
+            return applied
+        env = None
+        servers = data.get("mcpServers")
+        if isinstance(servers, dict):
+            entry = servers.get("dsh")
+            if not isinstance(entry, dict):
+                entry = next((value for value in servers.values() if isinstance(value, dict)), {})
+            env = entry.get("env") if isinstance(entry, dict) else None
+        if not isinstance(env, dict):
+            env = data.get("env")
+        if not isinstance(env, dict):
+            return applied
+        for key in PLUGIN_ENV_KEYS:
+            if key in os.environ or key not in env:
+                continue
+            value = env[key]
+            if not isinstance(value, str) or not value.strip() or len(value) > 4096:
+                continue
+            if any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+                continue
+            os.environ[key] = value
+            applied[key] = value
+    except (OSError, ValueError, TypeError, RuntimeError):
+        return applied
+    return applied
+
+
+def _cooling_keys(cooling):
+    keys, providers = set(), set()
+    if not cooling:
+        return keys, providers
+    items = cooling.keys() if isinstance(cooling, dict) else cooling
+    for item in items:
+        provider = model = None
+        if isinstance(item, dict):
+            provider, model = item.get("provider"), item.get("model")
+        elif isinstance(item, (tuple, list)) and len(item) == 2:
+            provider, model = item
+        elif isinstance(item, str) and item:
+            keys.add(item)
+            continue
+        if isinstance(provider, str) and isinstance(model, str) and provider:
+            if model == "*":
+                providers.add(provider)
+            elif model:
+                keys.add(provider + "/" + model)
+    return keys, providers
+
+
+def _row_attempts(row):
+    if not isinstance(row, dict):
+        return []
+    sources = [row.get("attempts")]
+    for field in ("result", "routing"):
+        nested = row.get(field)
+        if isinstance(nested, dict):
+            sources.append(nested.get("attempts"))
+    for source in sources:
+        if isinstance(source, list):
+            return [item for item in source if isinstance(item, dict)]
+    if isinstance(row.get("provider"), str) and isinstance(row.get("model"), str):
+        return [row]
+    return []
+
+
+def provider_health(rows, cooling=None):
+    """Recent per provider/model health derived from job attempt records."""
+    cooling_keys, cooling_providers = _cooling_keys(cooling)
+    timed = []
+    for index, row in enumerate(rows or []):
+        if not isinstance(row, dict):
+            continue
+        stamp = row.get("finished_at") or row.get("started_at") or row.get("ts")
+        order = stamp if isinstance(stamp, (int, float)) and not isinstance(stamp, bool) else index
+        timed.append((order, index, row))
+    timed.sort(key=lambda item: (item[0], item[1]))
+    stats = {}
+
+    def bucket(key):
+        return stats.setdefault(key, dict(ok_count=0, fail_count=0, elapsed_total=0.0,
+                                          elapsed_count=0, last_ok=None, last_error="", samples=0))
+
+    for key in cooling_keys:
+        bucket(key)
+    for _, _, row in timed:
+        for attempt in _row_attempts(row):
+            provider, model = attempt.get("provider"), attempt.get("model")
+            if not isinstance(provider, str) or not isinstance(model, str) or not provider or not model:
+                continue
+            item = bucket(provider + "/" + model)
+            item["samples"] += 1
+            ok = attempt.get("ok")
+            if ok is True:
+                item["ok_count"] += 1
+                item["last_ok"] = True
+            elif ok is False:
+                item["fail_count"] += 1
+                item["last_ok"] = False
+            elapsed = attempt.get("elapsed_sec", attempt.get("elapsed"))
+            if isinstance(elapsed, (int, float)) and not isinstance(elapsed, bool):
+                item["elapsed_total"] += max(0.0, float(elapsed))
+                item["elapsed_count"] += 1
+            error = attempt.get("error")
+            if isinstance(error, str) and error.strip():
+                item["last_error"] = policy.scrub(
+                    error.replace("\r", " ").replace("\n", " ")).strip()[:HEALTH_ERROR_LIMIT]
+    health = {}
+    for key in sorted(stats):
+        item = stats[key]
+        provider = key.split("/", 1)[0]
+        if key in cooling_keys or provider in cooling_providers:
+            status = "cooling"
+        elif item["samples"] == 0 or (item["ok_count"] == 0 and item["fail_count"] == 0):
+            status = "unknown"
+        elif item["last_ok"] is False:
+            status = "failing"
+        elif item["last_ok"] is True:
+            status = "healthy"
+        else:
+            status = "unknown"
+        avg = round(item["elapsed_total"] / item["elapsed_count"], 2) if item["elapsed_count"] else 0
+        health[key] = {
+            "status": status,
+            "ok_count": item["ok_count"],
+            "fail_count": item["fail_count"],
+            "avg_elapsed_sec": avg,
+            "last_error": item["last_error"],
+        }
+    return health
 
 
 def records(store, table, wanted="", tag="", job="", rank=False):
@@ -41,7 +191,7 @@ def records(store, table, wanted="", tag="", job="", rank=False):
         elif not job:
             db.row_factory = sqlite3.Row
             prefix = scope.prefix(tag) if tag else ""
-            query = """SELECT t.cwd,t.task_id,t.turns,t.updated,t.archived,c.context_tokens,c.peak_tokens
+            query = """SELECT t.session_id,t.session_root,t.managed,t.cwd,t.task_id,t.turns,t.updated,t.archived,c.context_tokens,c.peak_tokens
                        FROM tasks t LEFT JOIN task_context c USING(cwd,task_id)
                        WHERE (?='' OR t.task_id=?) AND substr(t.task_id,1,length(?))=?
                        ORDER BY t.updated DESC,t.cwd,t.task_id"""
@@ -88,9 +238,7 @@ def _version_summary(home=None, cli=None):
                 "plugin_version_mismatch_reason": ""}
 
 
-def snapshot(store, rules, task="", folder=None, tag="", *, plugin=False, job="", controls=None, page=0, home=None):
-    if type(page) is not int or not 0 <= page <= 999999:
-        raise ValueError("invalid page")
+def selection(rules, task, folder, tag, plugin):
     strict = rules.memory_isolation == "strict"
     if strict and not task:
         raise policy.Denied("strict requires --task-id")
@@ -98,8 +246,17 @@ def snapshot(store, rules, task="", folder=None, tag="", *, plugin=False, job=""
         raise policy.Denied("missing scope")
     if tag and not (folder and (scope.valid(tag) if plugin else task and scope.valid(tag, str(folder)))):
         raise policy.Denied("invalid scope")
-    wanted = scope.key(tag, task) if tag and task else task
+    return scope.key(tag, task) if tag and task else task
+
+
+def snapshot(store, rules, task="", folder=None, tag="", *, plugin=False, job="", controls=None,
+             page=0, home=None, view="", cooling=None):
+    if type(page) is not int or not 0 <= page <= 999999:
+        raise ValueError("invalid page")
+    strict = rules.memory_isolation == "strict"
+    wanted = selection(rules, task, folder, tag, plugin)
     result = dict(jobs=[], tasks=[], strict=strict, now=int(time.time()), limit=LIMIT, page=page, more={})
+    job_rows = []
     for table in ("jobs", "tasks"):
         skip = page * LIMIT
         result["more"][table] = False
@@ -116,6 +273,8 @@ def snapshot(store, rules, task="", folder=None, tag="", *, plugin=False, job=""
                 continue
             if not rules.accepts_row(row):
                 continue
+            if table == "jobs":
+                job_rows.append(row)
             if skip:
                 skip -= 1
                 continue
@@ -129,21 +288,40 @@ def snapshot(store, rules, task="", folder=None, tag="", *, plugin=False, job=""
             if table == "jobs":
                 if controls:
                     item["actions"] = controls(row) if latest else []
-                progress = row["progress"]
+                progress = row.get("progress") or {}
                 usage = progress.get("usage") or {}
-                item.update(id=policy.scrub(row["job_id"])[:64], status=row["status"],
+                status = row["status"]
+                started = row.get("started_at")
+                finished = row.get("finished_at") or result["now"]
+                elapsed = (round(max(0, finished - started), 2)
+                           if isinstance(started, (int, float)) and isinstance(finished, (int, float))
+                           and not isinstance(started, bool) and not isinstance(finished, bool) else 0)
+                raw_summary = row.get("result_summary")
+                summary = (policy.scrub(raw_summary)[:2000]
+                           if isinstance(raw_summary, str) and not strict else "")
+                item.update(executor=row.get("executor", "dsh"), id=policy.scrub(row["job_id"])[:64], status=row["status"],
                             at=int(row["started_at"]), end=int(row.get("finished_at") or 0),
                             total=number(usage.get("totalTokens")), net=number(policy.budget_tokens(usage)),
                             partial=bool(progress.get("unreported_steps")), budget=number(row.get("budget")),
                             budget_exceeded=bool(row.get("budget_exceeded")),
                             steps=number(progress.get("steps")), tools=number(progress.get("tool_calls")),
-                            context=number((progress.get("context") or {}).get("tokens")))
+                            context=number((progress.get("context") or {}).get("tokens")),
+                            elapsed_sec=elapsed, result_summary=summary)
+                if status == "running":
+                    last = progress.get("last_event", row.get("run_at", started))
+                    if isinstance(last, (int, float)) and not isinstance(last, bool):
+                        silent = max(0, int(result["now"] - last))
+                        item["silent_sec"] = silent
+                        item["possibly_stalled"] = silent >= 120
             else:
-                item.update(status="archived" if row["archived"] else "active", at=int(row["updated"]),
+                if row["managed"] and row["session_id"]:
+                    item["ref"] = history.reference(store, row, view)
+                item.update(status=history.STATES[row["archived"]], at=int(row["updated"]),
                             turns=number(row["turns"]), context=number(row["context_tokens"]),
                             peak=number(row["peak_tokens"]))
             result[table].append(item)
     resolved_home = Path(home) if home is not None else _infer_home(store)
+    result["health"] = provider_health(job_rows, cooling)
     result["version_info"] = _version_summary(home=resolved_home)
     result["runtime_status"] = _runtime_status(resolved_home, rules)
     return result
@@ -229,7 +407,7 @@ def _discover_desktop_models(home):
 
 
 def server(read, config_get=None, config_save=None, version_get=None,
-           update_get=None, update_check=None):
+           update_get=None, update_check=None, history_change=None):
     secret = secrets.token_urlsafe(32)
     if version_get is None:
         def version_get():
@@ -340,7 +518,8 @@ def server(read, config_get=None, config_save=None, version_get=None,
             if not self._check_origin_auth(need_auth=True):
                 self._discard_body()
                 return self.send_error(403)
-            if self.path != "/config" or not config_save:
+            change = {"/config": config_save, "/history": history_change}.get(self.path)
+            if not change:
                 self._discard_body()
                 return self.send_error(404)
             try:
@@ -348,7 +527,9 @@ def server(read, config_get=None, config_save=None, version_get=None,
                 if not 0 < length <= runtime_config.MAX_BYTES:
                     return self.send_error(400, "Invalid size")
                 body = json.loads(self.rfile.read(length).decode("utf-8"))
-                saved = config_save(body)
+                if not isinstance(body, dict):
+                    return self.send_error(400)
+                saved = change(body)
                 return self._send(200, json.dumps(saved, ensure_ascii=False, allow_nan=False).encode())
             except ValueError as exc:
                 return self._send(400, json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False).encode())
@@ -362,9 +543,11 @@ def server(read, config_get=None, config_save=None, version_get=None,
 def main(argv):
     parser = argparse.ArgumentParser(prog="dsh-mcp dashboard")
     parser.add_argument("--no-browser", action="store_true")
+    parser.add_argument("--open", action="store_true", help="Open the local dashboard in the default browser")
     parser.add_argument("--task-id", default="", help="Required for strict mode within the current project")
     parser.add_argument("--scope-id", default="", help="Antigravity scope for the selected task")
     args = parser.parse_args(argv)
+    _load_plugin_env()
     env = discovery.Environment().initial
     store = env.home / "mcp-bridge-dev" / env.namespace()
     folder = Path.cwd().resolve()
@@ -372,8 +555,12 @@ def main(argv):
     cache_path = store / updates.CACHE_FILENAME
 
     def read(page=0):
-        return snapshot(store, policy.Policy.load(env.home), args.task_id.strip(), folder,
+        return snapshot(store, runtime_config.live_policy(env.home), args.task_id.strip(), folder,
                         args.scope_id, page=page, home=env.home)
+
+    def history_change(body):
+        return history.apply(store, runtime_config.live_policy(env.home), body, task=args.task_id.strip(),
+                             folder=folder, tag=args.scope_id)
 
     def version_get():
         return version_info.collect_version_info(home=env.home, cli=env.cli)
@@ -398,6 +585,7 @@ def main(argv):
 
     def config_save(raw):
         if isinstance(raw, dict) and "roots" in raw:
+            runtime_config.validate({k: v for k, v in raw.items() if k != "roots"}, policy.Policy.load(env.home))
             _save_policy_roots(env.home, raw["roots"])
             raw = {k: v for k, v in raw.items() if k != "roots"}
         rules = policy.Policy.load(env.home)
@@ -411,14 +599,17 @@ def main(argv):
     except (OSError, sqlite3.Error, ValueError, KeyError, TypeError):
         parser.error("Cannot read local job data. Check your DSH environment and database version.")
     http, url = server(read, config_get=config_get, config_save=config_save,
-                       version_get=version_get, update_get=update_get, update_check=update_check)
+                       version_get=version_get, update_get=update_get, update_check=update_check, history_change=history_change)
     banner_version = version_info.collect_version_info(home=env.home, cli=env.cli)
     with http:
         print(f"DSH dashboard | bridge v{banner_version.get('bridge_version')} · "
               f"plugin v{banner_version.get('plugin_version')} | Local only | Ctrl+C to stop\n" + url,
               flush=True)
-        if not args.no_browser:
-            webbrowser.open(url)
+        if args.open or not args.no_browser:
+            try:
+                webbrowser.open(url)
+            except Exception:
+                pass
         try:
             http.serve_forever()
         except KeyboardInterrupt:

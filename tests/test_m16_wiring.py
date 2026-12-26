@@ -390,7 +390,7 @@ class _FakePolicy:
     def __init__(self, root):
         self.root = Path(root).resolve()
 
-    def contains(self, cwd):
+    def contains(self, cwd, tag=''):
         try:
             Path(cwd).resolve().relative_to(self.root)
             return True

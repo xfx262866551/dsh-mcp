@@ -136,6 +136,10 @@ def append_event(target, event_id="", kind=DEFAULT_KIND, scope_id="", run_id="",
     def action(db):
         if not db.in_transaction:
             db.execute("BEGIN IMMEDIATE")
+        if job:
+            from .history import removed
+            if removed(db, "job", job):
+                return dict(ok=False, ignored=True, reason="session_removed", seq=None)
         existing = db.execute("SELECT seq, scope_id FROM events WHERE event_id=?", (eid,)).fetchone()
         if existing:
             if (existing[1] or "") == scope:

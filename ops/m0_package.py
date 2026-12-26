@@ -73,18 +73,18 @@ def _compare_versions(dest, label, old, new, force):
         return
     try:
         from dsh_mcp.updates import parse_version
-        old_key, new_key = parse_version(old), parse_version(new)
+        installed_version, bundle_version = parse_version(old), parse_version(new)
     except Exception:
         if old != new:
             warnings.warn(f"Upgrade target {dest.name} has {label} {old} but bundle has {new}.",
                           RuntimeWarning, stacklevel=3)
         return
-    if old_key > new_key:
+    if installed_version > bundle_version:
         warnings.warn(
             f"Downgrade warning: {dest.name} has {label} {old}, newer than bundle {new}. "
             "Use --force to acknowledge this downgrade.",
             RuntimeWarning, stacklevel=3)
-    elif old_key == new_key:
+    elif installed_version == bundle_version:
         warnings.warn(
             f"{dest.name} already has {label} {old}; upgrading will reinstall the same version. "
             "Use --force to suppress this warning.",

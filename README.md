@@ -9,7 +9,7 @@
 
 [English](README.en.md) · [Releases](https://github.com/xfx262866551/dsh-mcp/releases) · [变更记录](CHANGELOG.md) · [贡献指南](CONTRIBUTING.md) · [安全说明](SECURITY.md) · [许可证](LICENSE)
 
-> 当前版本：`2.1.0rc10`（Antigravity 插件 `0.9.0`） · 开源协议：MIT
+> 当前版本：`2.1.0rc11`（Antigravity 插件 `0.10.0`） · 开源协议：MIT
 
 ---
 
@@ -17,10 +17,19 @@
 
 - **按需拉起，无需常驻桌面端**：通过 stdio 连接 MCP 客户端，任务执行时直接调用本地 DSH headless CLI。
 - **自主委派与并发调度**：Antigravity 插件提供 `dsh_ready`、`dsh_delegate`、`dsh_follow`，支持多只读目标并发、稳定 `task_id` 会话复用与目录冲突排队。
-- **实时控制台与模型权重队列**：Antigravity 内嵌「DSH 控制台」支持热更新权限模式、Superagent、会话/压缩模式、默认读写 token 预算与多服务商/模型权重队列（失败自动顺延，冷却期自动跳过）。
+- **实时控制台与模型权重队列**：Antigravity 内嵌「DSH 控制台」支持热更新权限模式、Superagent、会话/压缩模式、默认读写 token 预算、Codex 执行助手（开关、模型下拉选+自定义兜底、推理档位、超时与路径覆盖）及多服务商/模型权重队列（含健康状态点、耗时/静默秒数与失败自动顺延）；支持 `dsh-mcp dashboard --open` 自动复用插件配置一键在浏览器打开独立控制台，以及可选脱敏结果摘要留存（随回收站永久清除一并删除）。
 - **安全边界默认只读**：独立本机策略文件控制授权目录、权限等级、测试套件与插件白名单，所有状态数据保存在 `DSH_HOME/mcp-bridge-dev` 下，不修改 DSH 原生配置。
 - **工程级进阶能力**：可选的 Git Worktree 并行隔离、有限自动纠错、本地成本路由、上下文压缩与严格任务级记忆隔离。
 - **开箱自检与安全升级**：内置 `dsh-mcp doctor` 环境诊断、`dsh-mcp --version` 版本核对、插件原地 `--upgrade` 升级与 `bundle_version.json` 版本错配告警；控制台版本栏可一键「检查更新」并给出对应安装方式的升级命令。
+
+## 在反重力里选用 DSH 或 Codex
+
+使用包含双助手功能的完整插件。向反重力说明目标即可，例如“只用 Codex 评审 src/parser.py，给出边界用例”，或“用 DSH 修复问题，完成后让 Codex 只读复核改动文件”。反重力选择助手并验收。交叉审核由反重力分两次委派，可能产生两份用量。
+
+- `dsh_ready` 和 `dsh_delegate` 都传 `executor="codex"` 即可直达 Codex。省略或传 `"dsh"` 沿用 DSH。调用失败不会自动换助手。两端共用作业队列、目录冲突保护、`dsh_follow` 和 `dsh_get_task` 取消入口。任务总览可按助手名搜索。
+- Codex 只处理一次性只读目标。反重力通过 `goal` 和可选 `review_files` 发送获准的材料。最多 16 个项目相对路径，UTF-8 文件与目标合计上限 128 KiB。内容会发给 Codex 模型，禁止选择敏感材料。CLI 使用空临时目录，关闭 Shell、插件、应用、钩子、联网搜索和子助手。不能自行浏览仓库、改文件或续接 DSH 会话。`verify_files` 由桥接层检查，不会自动把内容交给模型。
+- 使用本机已登录的 Codex CLI。自动识别 PATH 中位于 `%LOCALAPPDATA%/OpenAI/Codex/bin` 下的 `codex.exe`。其他位置请在插件进程环境中设置 `DSH_MCP_CODEX_EXE` 为可信的绝对路径。策略含显式 DSH 服务商白名单时也须指定该路径。设为 `off` 并重启桥接即可关闭。就绪只检查可执行文件与策略，不探测账号。旧 CLI 缺少所需隔离参数时请升级。
+- Codex 使用自身登录和默认模型，不读取 DSH 模型队列。使用只读软预算，按终态返回的非缓存用量告警，无法保证硬上限。结果文本仅在当前桥接进程内可取，重启后保留作业状态及用量。历史会话和回收站只管理 DSH 托管会话。相同请求会复用作业，文件变更后需要新审核时请指定新的 `request_id`。
 
 ## 环境要求
 
@@ -64,8 +73,8 @@ python -m dsh_mcp doctor --probe --save
 python -m ops.m0_package <目标插件目录>
 ```
 
-1. 将生成的 `0.9.0` 插件目录放入 Antigravity 客户端插件目录（完整插件也可直接从 Releases 下载 `dsh-mcp-antigravity-plugin.zip` 解压使用，依赖宿主 `PATH` 中的 Python 3.12+）。
-2. 打开左侧 **「DSH 控制台 → 实时配置」**，选择权限模式与 DSH 模式预设（需要多代理协作可勾选 Superagent），勾选「自动放行当前打开的项目目录」，确认模型权重队列与默认读写 token 预算后点击 **「保存并立即生效」**。
+1. 将生成的 `0.10.0` 插件目录放入 Antigravity 客户端插件目录（完整插件也可直接从 Releases 下载 `dsh-mcp-antigravity-plugin.zip` 解压使用，依赖宿主 `PATH` 中的 Python 3.12+）。
+2. 打开左侧 **「DSH 控制台 → 实时配置」**，核对生效权限、工具模式、授权目录、模型权重和预算，再点击 **「保存并立即生效」**。
 3. 新开对话直接描述目标即可：纯问答或 1–2 行极小改动直接处理，多文件读写、排查、重构、测试与构建默认先调用 `dsh_ready` 再 `dsh_delegate`。
 
 ### 独立 MCP 客户端接入
@@ -108,8 +117,8 @@ python -m ops.m0_package <目标插件目录>
 
 | 工具 | 主要参数 | 说明 |
 | --- | --- | --- |
-| `dsh_ready` | `cwd`、`scope_id` | 委派前发现本机 DSH 能力、限额与插件就绪情况，不调用模型 |
-| `dsh_delegate` | `goal`、`cwd`、`scope_id`、`parallel_goals`、`continue_from`、`request_id`、`write`、`verify_files`、`token_budget`、`strategy`、`max_repairs`、`wait_seconds`（默认 5） | 按目标委派任务，支持最多 2 个并发只读目标与相同请求复用 |
+| `dsh_ready` | `cwd`、`scope_id`、`executor` | 检查所选助手的可用性和权限，不调用模型 |
+| `dsh_delegate` | `goal`、`executor`、`review_files`、`cwd`、`scope_id`、`parallel_goals`、`continue_from`、`request_id`、`write`、`verify_files`、`token_budget`、`strategy`、`max_repairs`、`wait_seconds`（默认 5） | 按目标委派任务，支持最多 2 个并发只读目标与相同请求复用 |
 | `dsh_follow` | `run_id`、`scope_id`、`wait_seconds`（默认 10，上限 120）、`after_seq`（默认 0） | 等待运行收敛；传 `after_seq` 增量取回事件、`next_seq` 与 `has_more` |
 | `dsh_list_pending_interactions` | `cwd`、`scope_id`、`job_id` | 列出当前作用域的待处理审批/提问 |
 | `dsh_respond_interaction` | `cwd`、`scope_id`、`job_id`、`interaction_id`、`decision`、`answer` | 答复绑定作用域、目录与作业的审批/提问 |
@@ -124,7 +133,7 @@ python -m ops.m0_package <目标插件目录>
 | 工具 | 主要参数 | 说明 |
 | --- | --- | --- |
 | `dsh_view` | `code`、`page` | 读取一次性作用域视图或本机兼容记录 |
-| `dsh_control` | `code`、`job_id`、`action`、`instructions`、`confirmed` | 在作用域视图内执行已确认的作业操作 |
+| `dsh_control` | `code`、`job_id`、`action`、`instructions`、`confirmed` | 执行已确认的作业操作及面板会话管理 |
 | `dsh_runtime_config` | `action`（`get`/`save`/`check_update`）、`config` | 读取/保存实时配置，或触发「检查更新」 |
 
 宿主不支持 MCP Apps 时，上述 5 个面板类工具（`dsh_panel`、`dsh_progress`、`dsh_view`、`dsh_control`、`dsh_runtime_config`）会从 `tools/list` 中隐藏，调用方应回退到 `dsh_jobs` 与 `dsh_get_task`。
@@ -166,6 +175,9 @@ python -m ops.m0_package <现有插件目录> --upgrade
 
 - 通过 Antigravity 内嵌控制台实时编辑，保存在 `DSH_HOME/mcp-runtime-config.json`，不改动 DSH 原生配置，无需重启即可生效。
 - 支持配置权限模式、Superagent、会话与压缩模式、推理强度、默认只读/写入 token 预算、模型权重队列（按权重优先选择未冷却模型，失败自动顺延）及 `follow_host_cwd` 自动放行当前项目目录。
+- 实际权限取策略与实时配置中较低的一档。Superagent 只在两者均允许全权限时为委派写入请求全权限，不会自行启动多个助手。只读始终禁止写入。严格隔离和强制摘要策略不能通过面板放宽。未设置压缩阈值时，主动启用压缩采用 64000 token。
+- 反重力插件的自动放行由会话钩子绑定当前项目和对话，校验标记仅保存摘要，有效期 12 小时，提交新提示时刷新。缺少钩子确认时改用显式白名单。独立入口仅允许启动目录及其子目录。此限制约束桥接接受的任务目录，全权限执行器本身仍可访问工作区外的文件。
+- 无界面执行支持 PTC 和原生工具两种注册方式。旧配置若选了不兼容的桌面预设，会报告 `unsupported_preset`，请在控制台重新选择。
 - 全新安装默认读写预算为 `0/0`（自主无桥接固定上限），损坏/非法配置会保守回落至 `100000/300000` 并显示警告横幅。
 - 当任务已完成并拿到最终结果但略超软预算时，标记为 `completed` 并附加 `budget_exceeded: true` 告警；运行中超预算仍会立即停止。
 
@@ -256,6 +268,16 @@ python -m dsh_mcp dashboard
 自动打开浏览器查看本机作业、会话与用量面板。严格隔离模式需传 `--task-id`，反重力作用域再传 `--scope-id`。按 `Ctrl+C` 退出。
 
 </details>
+
+## 删除历史会话
+
+升级前停止旧服务，备份对应环境的 `tasks.sqlite`、`jobs.sqlite` 和 `sessions` 目录。重启所有 MCP 和面板进程后再使用，避免旧进程重新激活回收站记录。
+
+1. 在独立控制台或内嵌面板打开「会话管理」，按项目、状态或「更新早于」筛选。日期按本地当天零点计算。勾选单条或全选本页匹配的托管会话。
+2. 选择「移到回收站」并确认。会话停止复用，历史作业仍可查询。状态筛选切换至「回收站」后可还原到已归档，再选「恢复使用」。
+3. 永久清除需在回收站选择记录并输入「永久删除」。操作会移除托管会话日志、任务绑定、上下文及能明确关联的作业、事件和审批，保留防止旧标识重放的摘要。显示字节数只计算已删除的日志文件，不代表磁盘实际释放量。恢复已清除的数据需要自备备份。
+
+外部会话和原生 DSH 历史不参与清除。共享运行摘要、升级前已失去作业映射的事件不按名称猜测删除。活动任务、待处理审批、工作树关联和无法安全核验的文件会阻止操作。批量逐条执行，部分成功时请先刷新。文件占用或中断后，在回收站重新选择「待完成清除」项重试。降级前完成待清除项并还原回收站。此功能不提供磁盘安全擦除。
 
 ## 常见问题与排障
 

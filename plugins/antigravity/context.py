@@ -6,15 +6,19 @@ import os
 import sys
 if not (Path(__file__).parent / "dsh_mcp").is_dir():
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from dsh_mcp.scope import scope_id
+from dsh_mcp.scope import scope_id, confirm_project
 
 RUNTIME_CONFIG_NAME = "mcp-runtime-config.json"
 
 GUIDANCE = (
-    "For substantive project work, proactively consider local DSH without requiring the user to name it. "
+    "Antigravity selects the executor and verifies results. Honor explicit DSH or Codex selection. "
+    "Use executor=codex directly for authorized independent read-only analysis of supplied goals and "
+    "relative review_files. Never run DSH first for a Codex goal. For writes, continuation and tools "
+    "use executor=dsh when authorized. Do not switch on failure. For cross-review, check the first "
+    "result before sending approved evidence to the second assistant. Never pass a session or job ID as a continuation across executors. Use a fresh request_id when reviewing revised files. "
     "Routing: answer pure questions and 1-2 line tiny edits directly. "
     "For multi-file reading or edits, bug hunting, refactoring, running tests, builds or code reviews, "
-    "default to calling dsh_ready with this cwd and scope first, then dsh_delegate; still respect explicit "
+    "call dsh_ready for the selected executor with this cwd and scope, then dsh_delegate with the same executor; respect explicit "
     "user opt-outs, data boundaries, permissions and spending limits. "
     "If dsh_delegate exists, check dsh_ready, delegate concrete goals, use continue_from only for a clear "
     "follow-up, then wait for the run with a single bounded dsh_follow (long wait_seconds plus the "
@@ -24,8 +28,8 @@ GUIDANCE = (
 )
 
 ONBOARD = (
-    " First-run setup: open the Antigravity DSH console, tab 实时配置 (Live Config), allow the currently "
-    "opened project directory, pick permission and mode presets plus the model weight queue, then save."
+    " First-run setup: open the Antigravity DSH console, tab 实时配置 (Live Config), verify the bound project "
+    "or use explicit roots, pick permissions and headless tools plus the model weight queue, then save."
 )
 
 
@@ -61,6 +65,7 @@ def handle(payload):
             and ntpath.isabs(cwd) and ntpath.splitdrive(cwd)[0]):
         return {"additional_context": "DSH: identity unavailable. Select an explicit task before continuing."}
     tag = scope_id(root, cwd)
+    confirm_project(tag, cwd)
     text = f"DSH scope {tag}. Use this exact scope_id and current absolute cwd. " + GUIDANCE
     if event == "SessionStart" and needs_onboarding():
         text += ONBOARD

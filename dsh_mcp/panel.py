@@ -11,7 +11,7 @@ from mcp.server.apps import Apps, client_supports_apps
 from mcp.server.mcpserver import MCPServer, Context
 from mcp.types import CallToolResult, TextContent
 
-from . import __version__, dashboard, policy, runtime_config, scope, updates, version_info
+from . import __version__, dashboard, history, policy, runtime_config, scope, updates, version_info
 from .panel_ui import render
 
 BOARD = "ui://dsh/dashboard.html"
@@ -50,12 +50,12 @@ class Views:
 
     def check(self):
         b = self.bridge
-        b._preflight()
+        b._preflight(policy_only=True)
 
     def create(self, cwd, tag, task, job=""):
         self.check()
         rules = self.bridge.POLICY
-        if not rules.contains(cwd) or not scope.valid(tag, cwd):
+        if not rules.contains(cwd, tag) or not scope.valid(tag, cwd):
             raise ValueError("scope")
         if (rules.memory_isolation == "strict" or job) and not task:
             raise ValueError("task")
@@ -80,8 +80,19 @@ class Views:
         folder, tag, task, job = self.lookup(code)
         b = self.bridge
         return dashboard.snapshot(b._STORE, b.POLICY, task, folder, tag,
-                                  plugin=True, job=job, controls=actions,
+                                  plugin=True, job=job, controls=actions, view=code,
                                   page=0 if job else page, home=getattr(b, "DSH_HOME", None))
+
+    def history_change(self, code, body):
+        self.check()
+        b = self.bridge
+        if not code:
+            return history.apply(b._STORE, b.POLICY, body)
+        folder, tag, task, job = self.lookup(code)
+        if job or not b.POLICY.contains(str(folder), tag) or not scope.valid(tag, str(folder)):
+            raise ValueError("scope")
+        return history.apply(b._STORE, b.POLICY, body, task=task, folder=folder, tag=tag,
+                             plugin=True, view=code)
 
     def control(self, code, job_id, action, instructions, confirmed):
         if not confirmed or not job_id:
@@ -208,7 +219,7 @@ def extension(bridge):
             if code:
                 return json.dumps(views.read(code,page),ensure_ascii=False)
             b = bridge
-            b._preflight()
+            b._preflight(policy_only=True)
             if b.POLICY.memory_isolation != "strict":
                 return json.dumps(dashboard.snapshot(b._STORE, b.POLICY, page=page,
                                                       home=getattr(b, "DSH_HOME", None)),
@@ -225,6 +236,11 @@ def extension(bridge):
         try:
             if not client_supports_apps(ctx):
                 return _error_json("unsupported", "Host does not support MCP Apps views.")
+            if action == "history" and confirmed and not job_id:
+                body = json.loads(instructions)
+                if not isinstance(body, dict):
+                    raise ValueError("invalid request")
+                return json.dumps(views.history_change(code, body))
             return json.dumps(views.control(code,job_id,action,instructions,confirmed))
         except Exception as exc:
             code_name, message = _safe_error(exc)
@@ -253,6 +269,7 @@ def extension(bridge):
                 if not isinstance(config, dict):
                     return _error_json("invalid_config", "Config must be a JSON object.")
                 body = dict(config)
+                runtime_config.validate({k: v for k, v in body.items() if k != "roots"}, rules)
                 if "roots" in body:
                     dashboard._save_policy_roots(b.DSH_HOME, body.pop("roots"))
                     rules = policy.Policy.load(b.DSH_HOME)

@@ -44,7 +44,8 @@ class RuntimeConfigTests(unittest.TestCase):
         self.assertEqual(saved["superagent"], True)
         loaded, status2 = runtime_config.load(self.home, self.rules)
         self.assertEqual(status2, "configured")
-        self.assertEqual(runtime_config.effective_permission(loaded, self.rules), "danger-full-access")
+        self.assertEqual(runtime_config.effective_permission(loaded, self.rules), "read-only")
+        self.assertFalse(runtime_config.snapshot(self.home, self.rules, [], {})["superagent_active"])
         ranked = runtime_config.ordered_queue(loaded)
         self.assertEqual([x["model"] for x in ranked], ["m-high", "m-low"])
 
@@ -409,8 +410,8 @@ class UiBudgetTests(unittest.TestCase):
         for html in (page, panel, card):
             self.assertIn('id="cfgWarning"', html)
             self.assertIn("cfgData.status==='invalid'", html)
-        self.assertIn("version:'0.9.0'", panel)
-        self.assertNotIn("'0.9.0'", panel_source)
+        self.assertIn("version:'0.10.0'", panel)
+        self.assertNotIn("'0.10.0'", panel_source)
 
     def test_dashboard_projection_exposes_budget_exceeded(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()

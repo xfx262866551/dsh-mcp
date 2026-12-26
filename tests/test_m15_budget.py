@@ -110,6 +110,12 @@ class BudgetSampleTests(unittest.TestCase):
         self.assertEqual(self.submit(bridge, calls, "legacy read"), [100000])
         self.assertEqual(self.submit(bridge, calls, "legacy a", ["legacy b", "legacy c"]),
                          [100000, 100000, 100000])
+        calls.clear()
+        denied = delegation.submit(bridge, str(self.root), self.tag, "legacy write", [], "", "",
+                                   True, [], 0, "default", 0)
+        self.assertEqual(denied["reason"], "policy_denied")
+        self.assertFalse(calls)
+        self.write_config(json.dumps(dict(legacy, permission_mode="workspace-write")))
         self.assertEqual(self.submit(bridge, calls, "legacy write", write=True), [300000])
 
     def test_sample3_saved_legacy_defaults_are_not_silently_changed(self):

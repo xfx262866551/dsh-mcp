@@ -195,7 +195,7 @@ def profile_rows(base, policy):
     return rows, digest if parsed or dependencies else ""
 
 
-def inventory(home, policy, cwd=None, *, user=None, evidence=None):
+def inventory(home, policy, cwd=None, *, user=None, evidence=None, tag=''):
     rows, issues = [], []
     seen = set()
     profiles = home/"profiles"
@@ -224,7 +224,7 @@ def inventory(home, policy, cwd=None, *, user=None, evidence=None):
         skills(home/"skills","user")
         if user:
             skills(user/".agents/skills","user.agents")
-        if cwd and policy.contains(cwd) and valid(Path(cwd),True):
+        if cwd and policy.contains(cwd, tag) and valid(Path(cwd),True):
             for sub in (".agents",".dsh"):
                 skills(Path(cwd)/sub/"skills","project"+sub)
     except BAD:

@@ -47,6 +47,7 @@ class Policy:
     context_compact_tokens: int = 0
     memory_isolation: str = "compat"
     follow_host_cwd: bool = False
+    host_root: Path | None = None
 
     @classmethod
     def load(cls, home):
@@ -111,28 +112,35 @@ class Policy:
         except (OSError, ValueError, RuntimeError, TypeError):
             raise Denied("Invalid or unreadable local MCP policy. Fix configuration and restart.") from None
 
-    def contains(self, value):
+    def contains(self, value, tag=""):
         try:
             p = Path(value)
             if not p.is_absolute() or str(p).startswith(("\\\\?\\", "\\\\.\\")):
                 return False
             real = p.resolve()
             if self.follow_host_cwd:
-                return real.is_dir() and not str(real).startswith("\\\\")
+                if self.host_root is None:
+                    from .scope import confirmed_project
+                    return confirmed_project(tag, real)
+                return real.is_dir() and real.is_relative_to(self.host_root)
             return any(real.is_relative_to(root) for root in self.roots)
         except (ValueError, RuntimeError, OSError):
             return False
 
     def accepts_row(self, row):
-        return all(self.contains(x) for x in (row["cwd"], *row.get("roots", [])))
+        tag = row.get("scope_id", "")
+        key = row.get("task_id", "")
+        if not tag and key and key.startswith("ag1:"):
+            tag = key.split(":", 2)[1]
+        return all(self.contains(x, tag) for x in (row["cwd"], *row.get("roots", [])))
 
-    def check(self, opts, suite):
+    def check(self, opts, suite, tag=""):
         mode = opts["permission_mode"]
         if mode not in MODES or MODES.index(mode) > MODES.index(self.maximum):
             raise Denied("Permission exceeds local policy")
         if opts.get("compact") and self.context_compact_mode == "off":
             raise Denied("Context compaction is disabled in local policy")
-        if not self.contains(opts["cwd"]) or any(not self.contains(d) or not Path(d).is_dir()
+        if not self.contains(opts["cwd"], tag) or any(not self.contains(d, tag) or not Path(d).is_dir()
                                                 for d in opts["add_dirs"] or ()):
             raise Denied("Directory outside allowed roots or unavailable")
         if opts["enable_windows_mcp"] and not (self.desktop and mode == MODES[-1]):

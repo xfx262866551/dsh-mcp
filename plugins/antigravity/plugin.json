@@ -1,6 +1,6 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
   "name": "dsh-delegate",
-  "version": "0.9.0",
-  "description": "Delegate explicit tasks to DeepSeek Harness without guessing session identity."
+  "version": "0.10.0",
+  "description": "Delegate to DeepSeek Harness or run independent read-only Codex reviews under Antigravity."
 }

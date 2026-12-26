@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-from . import __version__, events, scheduler, sessions, transport, pricing, worktrees, repair, context, runtime_config
+from . import __version__, codex_worker, events, history, scheduler, sessions, transport, pricing, worktrees, repair, context, runtime_config
 from .execution import _parse_dsh_jsonl, _kill_process_tree, _classify_provider_error
 from .scheduler import _ACTIVE, _LIMIT, _OWNER, _save, _read, _alive
 from .verification import _TESTS, _acceptance, _verify
@@ -44,35 +44,23 @@ def _resolve_node():
     return str(_ACTIVE_ENV.node)
 
 
-def _preflight(desktop=False, *, handshake=False):
+def _preflight(desktop=False, *, handshake=False, policy_only=False):
     global POLICY
-    _RUNTIME.check(desktop, handshake=handshake)
+    if not policy_only:
+        _RUNTIME.check(desktop, handshake=handshake)
     job = getattr(_LOCAL, "job", None)
-    if job and "capabilities" in job:
+    if not policy_only and job and "capabilities" in job:
         prev = job["capabilities"]
         current = caps.plan(DSH_HOME,POLICY,job["permission"],prev["plugins"],prev["skipped"])
         if current != prev:
             raise guard.Denied("Headless plugin selection changed. Review and restart.")
-    latest_policy = guard.Policy.load(DSH_HOME)
-    rt_cfg, _rt_status = runtime_config.load(DSH_HOME, latest_policy)
-    follow = bool(rt_cfg.get("follow_host_cwd", False))
-    if latest_policy.follow_host_cwd != follow:
-        from dataclasses import replace as _dc_replace
-        latest_policy = _dc_replace(latest_policy, follow_host_cwd=follow)
-    if latest_policy != POLICY:
-        if job:
-            if (
-                latest_policy.roots != POLICY.roots
-                or latest_policy.maximum != POLICY.maximum
-                or latest_policy.providers != POLICY.providers
-            ):
-                raise guard.Denied("Policy changed. Restart the bridge.")
-            POLICY = latest_policy
-        else:
-            POLICY = latest_policy
+    latest_policy = runtime_config.live_policy(DSH_HOME)
+    if job and latest_policy != getattr(_LOCAL, "submitted_policy", POLICY):
+        raise guard.Denied("Policy changed. Review the task before resubmitting.")
+    POLICY = latest_policy
 
 
-POLICY = guard.Policy.load(DSH_HOME)
+POLICY = runtime_config.live_policy(DSH_HOME)
 ALLOWED_PERMISSION_MODES = guard.MODES
 ALLOWED_APPROVAL_POLICIES = ("never", "ask")
 YAML_BOOL_LIKE = {"off", "on", "yes", "no", "true", "false", "y", "n"}
@@ -392,9 +380,8 @@ def _build_temp_patch(
 
     entries.append({"id": "tool-plugin-manager", "disabled": not enable_plugin_manager})
 
-    if ptc_mode:
-        entries.append({"id": "tool-registry-native", "disabled": True})
-        entries.append({"id": "tool-registry-ptc", "disabled": False})
+    entries.append({"id": "tool-registry-native", "disabled": bool(ptc_mode)})
+    entries.append({"id": "tool-registry-ptc", "disabled": not ptc_mode})
 
     if enable_windows_mcp and bool(WINDOWS_MCP_EXE and WINDOWS_MCP_EXE.is_file()):
         entries.append(
@@ -832,7 +819,7 @@ def _current_context(result, job, stored):
 
 def _plain_task_id(row):
     # A disposable run has no persistent selector. Its job ID is its strict poll key.
-    if row.get("temporary") and POLICY.memory_isolation == "strict":
+    if row.get("temporary") and not row.get("task_id") and POLICY.memory_isolation == "strict":
         return row["job_id"]
     stored = str(row.get("task_id") or "")
     scope = row.get("scope_id") or ""
@@ -941,6 +928,8 @@ def _managed_run(*, task_id="", temporary=False, handoff_summary="", handoff=Non
         if POLICY.memory_isolation == "strict" and sid and not _internal_session:
             return _error("memory_isolation_denied", "Raw session_id is not allowed with strict memory isolation")
         with _index() as db:
+            if history.blocked(db, cwd, key, sid):
+                return _error("session_removed", "Session removed from active history")
             existing = db.execute("SELECT * FROM tasks WHERE session_id=?", (sid,)).fetchone() if sid else None
             if existing:
                 if existing["cwd"] != cwd or (key and key != existing["task_id"]):
@@ -950,6 +939,8 @@ def _managed_run(*, task_id="", temporary=False, handoff_summary="", handoff=Non
         with _exclusive("task:" + cwd + "\0" + key):
             with _index() as db:
                 row = db.execute("SELECT * FROM tasks WHERE cwd=? AND task_id=?", (cwd,key)).fetchone()
+                if history.blocked(db, cwd, key, sid):
+                    return _error("session_removed", "Session removed from active history")
                 stored = sessions.read_context(db, cwd, key) if row else None
             job = getattr(_LOCAL, "job", None)
             revision = (job or {}).get("capabilities",{}).get("revision","")
@@ -1079,6 +1070,8 @@ def _managed_run(*, task_id="", temporary=False, handoff_summary="", handoff=Non
                     if sid and not rotate_trigger and sid != new_sid:
                         return _error("conflict", "DSH returned an unexpected session")
                     with _index() as db:
+                        if history.blocked(db, cwd, key, new_sid):
+                            return _error("session_removed", "Cannot bind a removed session")
                         if rotate_trigger:
                             old = "archive_" + uuid.uuid4().hex
                             if job and job.get("scope_id"):
@@ -1295,12 +1288,41 @@ def _completed_final_text(stdout):
     return False
 
 
-def _submit(options, asynchronous, *, expected_job=None, delegation=None):
+def _submit(options, asynchronous, *, expected_job=None, delegation=None, review_files=None):
+    executor = (delegation or {}).get("executor", "dsh")
+    codex = executor == "codex"
+    if codex and (options["permission_mode"] != "read-only" or options["intent"] != "new"
+                  or options["session_id"] or options["resume_job_id"] or options["worktree"]
+                  or options["max_repairs"] or options["required_plugins"] or options["optional_plugins"]
+                  or options["enable_plugin_manager"] or options["enable_windows_mcp"] or options["add_dirs"]):
+        return _error("codex_read_only_ephemeral", "Only independent read-only reviews are supported")
+    codex_cfg = {}
+    if codex:
+        codex_cfg, _ = runtime_config.load(DSH_HOME, POLICY)
+        if not codex_cfg.get("codex_enabled", True):
+            return _error("codex_disabled", "Codex executor is disabled in the live config")
+        configured = str(codex_cfg.get("codex_exe") or "")
+        exe = codex_worker.executable(configured) if configured else codex_worker.executable()
+        if not exe:
+            return _error("codex_unavailable", "Check local Codex CLI selection")
+    else:
+        exe = None
     try:
-        _preflight(options.get('enable_windows_mcp'))
+        if codex:
+            _preflight(policy_only=True)
+        else:
+            _preflight(options.get('enable_windows_mcp'))
     except ValueError as exc:
         return _error('environment', str(exc))
+    submitted_policy = POLICY
     opts=dict(options)
+    if not codex:
+        cfg, _ = runtime_config.load(DSH_HOME, submitted_policy)
+        preset = cfg.get("agent_preset")
+        if preset:
+            if preset not in runtime_config.HEADLESS_PRESETS:
+                return _error("unsupported_preset", "Select PTC or native tools in the console.")
+            opts["ptc_mode"] = preset == "ptc"
     isolate=opts.pop("worktree",False)
     scope=opts.pop("scope_id").strip()
     intent=opts.pop("intent").strip()
@@ -1342,7 +1364,8 @@ def _submit(options, asynchronous, *, expected_job=None, delegation=None):
     if (required or optional) and not _EXTENDED:
         return _error("capability_denied","Local plugin support is disabled.")
     try:
-        capabilities = caps.plan(DSH_HOME,POLICY,request["permission_mode"],required,optional)
+        capabilities = (dict(plugins=[], revision="") if codex else
+                        caps.plan(DSH_HOME,POLICY,request["permission_mode"],required,optional))
     except guard.Denied as exc:
         return _error("capability_denied",str(exc))
     problem=guard.execution_matrix(request,POLICY,plugins=capabilities["plugins"],native=capabilities["plugins"],
@@ -1369,7 +1392,7 @@ def _submit(options, asynchronous, *, expected_job=None, delegation=None):
     jid="dsh_"+uuid.uuid4().hex[:16]
     now=time.time()
     with _journal() as db:
-        db.execute("DELETE FROM jobs WHERE ts<? AND state NOT IN ('running','queued','cancelling','draining')",(now-30*86400,))
+        history.expire_jobs(db, now-30*86400)
         if delegation:
             # Resolve retransmissions inside the same BEGIN IMMEDIATE as insertion.
             for raw, in db.execute("""SELECT data FROM jobs WHERE json_extract(data,'$.scope_id')=?
@@ -1377,6 +1400,10 @@ def _submit(options, asynchronous, *, expected_job=None, delegation=None):
                 saved=json.loads(raw)
                 if not POLICY.accepts_row(saved) or saved["delegation"]["fingerprint"]!=delegation["fingerprint"]:
                     return _error("request_conflict","Request ID already used for another plan")
+                if not codex:
+                    with _index() as index:
+                        if history.blocked(index, saved["cwd"], saved["task_id"], saved.get("session_id", "")):
+                            return _error("session_removed","Session removed from active history")
                 if saved["delegation"]["index"]==delegation["index"]:
                     return dict(job_id=saved["job_id"],status=saved["status"],task_id=_plain_task_id(saved))
         if db.execute("SELECT COUNT(*) FROM jobs WHERE state='queued'").fetchone()[0]>=32:
@@ -1403,7 +1430,7 @@ def _submit(options, asynchronous, *, expected_job=None, delegation=None):
             opts["task"]="Inspect previous work first. Do not repeat completed side effects.\n"+opts["task"]
         cwd=opts["cwd"]=str(Path(opts["cwd"].strip() or os.getcwd()).resolve())
         try:
-            POLICY.check(opts,suite)
+            POLICY.check(opts,suite,scope)
             opts["add_dirs"]=[str(Path(x).resolve(strict=True)) for x in opts["add_dirs"] or ()]
             if any(Path(name).is_absolute() or not (Path(cwd)/name).resolve().is_relative_to(Path(cwd))
                    for name in checks):
@@ -1412,7 +1439,9 @@ def _submit(options, asynchronous, *, expected_job=None, delegation=None):
                 raise guard.Denied("Sensitive identifier")
             if opts["session_id"].strip().startswith("-"):
                 raise guard.Denied("Invalid session selector")
-            if opts["provider"].strip() or POLICY.providers:
+            if codex and not codex_worker.permitted(POLICY, str(codex_cfg.get("codex_exe") or "")):
+                raise guard.Denied("Explicit local Codex selection required")
+            if not codex and (opts["provider"].strip() or POLICY.providers):
                 _,cfg=_load_desktop_model_entries()
                 if not POLICY.allows(opts["provider"].strip() or str(cfg.get("provider","")),str(cfg.get("provider",""))):
                     raise guard.Denied("Provider not allowed")
@@ -1424,6 +1453,10 @@ def _submit(options, asynchronous, *, expected_job=None, delegation=None):
             return _error("invalid_input","Directory does not exist")
         if not opts["temporary"] and not opts["session_id"].strip() and not opts["task_id"].strip():
             opts["task_id"]=jid
+        if not codex and not opts["temporary"]:
+            with _index() as index:
+                if history.blocked(index, cwd, opts["task_id"].strip(), opts["session_id"].strip()):
+                    return _error("session_removed","Session removed from active history")
         if scoped:
             if any((_read(db,d) or {}).get("scope_id")!=scope for d in dependencies):
                 return _error("conflict","Dependency unavailable in this scope.")
@@ -1448,10 +1481,10 @@ def _submit(options, asynchronous, *, expected_job=None, delegation=None):
             if not latest or latest[0] != expected_job:
                 return _error("conflict","Refresh and select the latest job.")
         progress=guard.progress()
-        row=dict(job_id=jid,capabilities=capabilities,scope_id=scope,intent=intent,task_id=opts["task_id"].strip(),status="queued",cwd=cwd,
-                 started_at=now,owner=_OWNER,temporary=opts["temporary"],budget=budget,
+        row=dict(job_id=jid,executor=executor,capabilities=capabilities,scope_id=scope,intent=intent,task_id=opts["task_id"].strip(),status="queued",cwd=cwd,
+                 started_at=now,owner=_OWNER,temporary=codex or opts["temporary"],budget=budget,
                  progress=progress,depends_on=dependencies,session_id=opts["session_id"].strip(),
-                 managed=old["managed"] if resume else not opts["session_id"].strip(),
+                 managed=old["managed"] if resume else not codex and not opts["session_id"].strip(),
                  permission=opts["permission_mode"],approval=opts["approval_policy"],
                  readonly=opts["permission_mode"]=="read-only" and not opts["enable_windows_mcp"],
                  desktop=opts["enable_windows_mcp"],roots=[cwd]+[str(Path(x).resolve()) for x in opts["add_dirs"] or []])
@@ -1474,7 +1507,7 @@ def _submit(options, asynchronous, *, expected_job=None, delegation=None):
     marker = delegation or {}
     _record_event("queued", event_id=f"{jid}:queued", scope_id=row.get("scope_id",""),
                   run_id=marker.get("run_id",""), job_id=jid, task_id=_plain_task_id(row),
-                  payload=dict(status="queued", index=marker.get("index"),
+                  payload=dict(status="queued", executor=executor, index=marker.get("index"),
                                expected=marker.get("count"), read_only=bool(row.get("readonly"))))
     record={"proc":None}
     with _JOBS_LOCK:
@@ -1500,6 +1533,7 @@ def _submit(options, asynchronous, *, expected_job=None, delegation=None):
                 pass
 
     def worker():
+        _LOCAL.submitted_policy = submitted_policy
         _LOCAL.job=dict(row,cancelled=cancelled,recover_managed=bool(resume and old["managed"]))
         state="queued"
         try:
@@ -1512,8 +1546,8 @@ def _submit(options, asynchronous, *, expected_job=None, delegation=None):
                 _record_event("running", event_id=f"{jid}:running", scope_id=row.get("scope_id",""),
                               run_id=marker.get("run_id",""), job_id=jid, task_id=_plain_task_id(row),
                               payload=dict(status="running", index=marker.get("index")))
-                _preflight(opts["enable_windows_mcp"])
-                POLICY.check(opts,suite)
+                _preflight(opts["enable_windows_mcp"], policy_only=codex)
+                POLICY.check(opts,suite,scope)
                 checkout = worktrees.prepare(_STORE,POLICY,row) if isolate else Path(cwd)
                 deadline=time.monotonic()+max(15,min(opts["timeout_sec"],1800))
 
@@ -1529,8 +1563,8 @@ def _submit(options, asynchronous, *, expected_job=None, delegation=None):
                                   payload=dict(status="running", phase=phase, steps=progress.get("steps",0)))
 
                 def verify():
-                    _preflight(opts["enable_windows_mcp"])
-                    POLICY.check(opts,suite)
+                    _preflight(opts["enable_windows_mcp"], policy_only=codex)
+                    POLICY.check(opts,suite,scope)
                     if isolate:
                         worktrees.validate(POLICY,row)
                     records=_verify(checkout,checks)
@@ -1548,7 +1582,7 @@ def _submit(options, asynchronous, *, expected_job=None, delegation=None):
                             _LOCAL.job["intent"]="continue"
                             turn.update(task=request,session_id=session,routing_mode="default",**pinned)
                         turn["_internal_session"]=bool(session) or bool(turn.get("_internal_session"))
-                        POLICY.check(turn,suite)
+                        POLICY.check(turn,suite,scope)
                         if stop():
                             return _error("cancelled","Stopped before execution")
                         response=_managed_run(**turn,on_proc=bind,is_cancelled=stop)
@@ -1563,7 +1597,26 @@ def _submit(options, asynchronous, *, expected_job=None, delegation=None):
                 elif cancelled():
                     result=_error("cancelled","Cancelled before execution")
                 else:
-                    result=_managed_run(**opts,on_proc=bind,is_cancelled=cancelled)
+                    if codex:
+                        configured = str(codex_cfg.get("codex_exe") or "")
+                        if not codex_worker.permitted(POLICY, configured):
+                            raise guard.Denied("Explicit local Codex selection required")
+
+                        def report(phase):
+                            progress.update(phase=phase, last_event=time.time())
+                            _update(jid, progress=progress)
+                            _record_event("progress", event_id=f"{jid}:{phase}", scope_id=scope,
+                                          run_id=marker["run_id"], job_id=jid, task_id=_plain_task_id(row),
+                                          payload=dict(executor=executor, phase=phase))
+                        run_cfg, _ = runtime_config.load(DSH_HOME, submitted_policy)
+                        if not run_cfg.get("codex_enabled", True):
+                            result = _error("codex_disabled", "Codex executor is disabled in the live config")
+                        else:
+                            result = codex_worker.run(exe, cwd, opts["task"], review_files or [], progress,
+                                                      report, bind, cancelled, deadline, budget,
+                                                      config=run_cfg)
+                    else:
+                        result=_managed_run(**opts,on_proc=bind,is_cancelled=cancelled)
                     if result.get("ok") and (checks or suite) and not cancelled():
                         progress.update(phase="verifying",last_event=time.time())
                         _update(jid,progress=progress)
@@ -1583,6 +1636,7 @@ def _submit(options, asynchronous, *, expected_job=None, delegation=None):
             result=_error("policy_denied",str(exc)) if isinstance(exc,guard.Denied) else _error("error",type(exc).__name__)
         finally:
             _LOCAL.job=None
+            _LOCAL.submitted_policy=None
         if isolate:
             result["worktree"]=dict(row["worktree"])
             if row["worktree"]["base"] and state=="running":
@@ -1609,8 +1663,8 @@ def _submit(options, asynchronous, *, expected_job=None, delegation=None):
         elif not isinstance(ctx_value,dict):
             ctx_value=progress.get("context") or context.initial_state()
         result["context"]=context.context_view(ctx_value)
-        result["context_threshold_tokens"]=int(POLICY.context_compact_tokens)
-        result["memory_isolation"]=POLICY.memory_isolation
+        result["context_threshold_tokens"]=int(submitted_policy.context_compact_tokens)
+        result["memory_isolation"]=submitted_policy.memory_isolation
         with _journal() as db:
             final=_read(db,jid)
             if final["status"]=="cancelling":
@@ -1620,6 +1674,30 @@ def _submit(options, asynchronous, *, expected_job=None, delegation=None):
             state="cancelled" if result.get("reason")=="cancelled" else ("completed" if result.get("ok") else "failed")
             final.update(status=state,finished_at=time.time(),progress=progress,reason=result.get("reason"),child=None,
                          budget_exceeded=bool(result.get("budget_exceeded")))
+            if state=="completed":
+                try:
+                    run_cfg, _ = runtime_config.load(DSH_HOME, submitted_policy)
+                except Exception:
+                    run_cfg = {}
+                if run_cfg.get("save_result_summary", True):
+                    summary = result.get("text")
+                    if isinstance(summary, str) and summary:
+                        final["result_summary"] = guard.scrub(summary)[:2000]
+            attempts = result.get("attempts")
+            if isinstance(attempts, list) and attempts:
+                kept = []
+                for attempt in attempts[:32]:
+                    if not isinstance(attempt, dict):
+                        continue
+                    entry = {}
+                    for key in ("provider", "model", "ok", "elapsed_sec", "error"):
+                        if key in attempt:
+                            value = attempt.get(key)
+                            entry[key] = guard.scrub(value) if key == "error" and isinstance(value, str) else value
+                    if entry.get("provider") and entry.get("model"):
+                        kept.append(entry)
+                if kept:
+                    final["attempts"] = kept
             if result.get("repair"):
                 if state=="cancelled":
                     result["repair"]["stop"]="cancelled"
@@ -1644,7 +1722,7 @@ def _submit(options, asynchronous, *, expected_job=None, delegation=None):
                     if previous and previous.get("recovered_by")==jid:
                         previous.pop("recovered_by")
                         _save(db,previous)
-            public=context.scrub_public_session(result,POLICY.memory_isolation)
+            public=context.scrub_public_session(result,submitted_policy.memory_isolation)
             with _JOBS_LOCK:
                 record["settling"]=True
             _save(db,final)
@@ -1654,7 +1732,7 @@ def _submit(options, asynchronous, *, expected_job=None, delegation=None):
         # publish ahead of jobs.sqlite.
         _record_event(state, event_id=f"{jid}:terminal", scope_id=row.get("scope_id",""),
                       run_id=marker.get("run_id",""), job_id=jid, task_id=_plain_task_id(row),
-                      payload=dict(status=state, reason=final.get("reason"),
+                      payload=dict(status=state, executor=executor, reason=final.get("reason"),
                                    verification_ok=final.get("verification_ok"),
                                    budget_exceeded=bool(final.get("budget_exceeded")),
                                    phase=(final.get("progress") or {}).get("phase")))
@@ -1673,6 +1751,7 @@ def _submit(options, asynchronous, *, expected_job=None, delegation=None):
 
 def _public(row):
     out={k:v for k,v in row.items() if k not in ("owner","child","roots","readonly","desktop","managed")}
+    out.setdefault("executor", "dsh")
     if "delegation" in out:
         out["run_id"]=out.pop("delegation")["run_id"]
     out["task_id"]=_plain_task_id(row)
@@ -1693,8 +1772,12 @@ def _public(row):
 @mcp.tool()
 def dsh_sessions(cwd: str="", action: str="list", task_id: str="", offset: int=0, scope_id: str="") -> str:
     """List MCP tasks in this cwd. Actions: list, archived, archive, restore. No DSH chat is deleted."""
+    try:
+        _preflight(policy_only=True)
+    except ValueError:
+        return json.dumps(_error("policy_denied", "Check local policy"))
     folder = str(Path(cwd.strip() or os.getcwd()).resolve())
-    if not POLICY.contains(folder):
+    if not POLICY.contains(folder,scope_id):
         return json.dumps(_error("policy_denied","Directory not allowed"))
     key = task_id.strip()
     prefix=""
@@ -1712,7 +1795,7 @@ def dsh_sessions(cwd: str="", action: str="list", task_id: str="", offset: int=0
     if action in ("archive","restore") and key:
         try:
             with _exclusive("task:" + folder + "\0" + key), _index() as db:
-                changed = db.execute("UPDATE tasks SET archived=?, updated=? WHERE cwd=? AND task_id=?",
+                changed = db.execute("UPDATE tasks SET archived=?, updated=? WHERE cwd=? AND task_id=? AND archived IN (0,1)",
                                      (int(action=="archive"),time.time(),folder,key)).rowcount
                 return json.dumps({"ok":bool(changed),"task_id":task_id.strip()},ensure_ascii=False)
         except BlockingIOError:
@@ -1751,6 +1834,7 @@ def dsh_sessions(cwd: str="", action: str="list", task_id: str="", offset: int=0
 @mcp.tool()
 def dsh_list_models() -> str:
     """List the default model, fallback order, cooldowns, permission modes, and all provider/model pairs (no API keys)."""
+    # The caller's preflight has already selected the policy for this catalog.
     try:
         entries, default_cfg = _load_desktop_model_entries()
     except Exception:
@@ -1889,6 +1973,10 @@ def dsh_start_task(
 @mcp.tool()
 def dsh_get_task(job_id: str, cancel: bool = False, compact: bool = False, scope_id: str="", task_id: str="") -> str:
     """Poll live phase, last tool, token counts and result. compact truncates text. cancel stops queued/running jobs."""
+    try:
+        _preflight(policy_only=True)
+    except ValueError:
+        return json.dumps(_error("policy_denied", "Check local policy"))
     with _journal() as db:
         row=_read(db,job_id)
         if not row or not POLICY.accepts_row(row) or ((_PLUGIN or scope_id) and (not routing.valid(scope_id) or row.get("scope_id")!=scope_id)):
@@ -1935,9 +2023,13 @@ def dsh_get_task(job_id: str, cancel: bool = False, compact: bool = False, scope
 @mcp.tool()
 def dsh_jobs(cwd: str="", limit: int=15, active_only: bool=False, scope_id: str="", task_id: str="") -> str:
     """List recent job IDs, session checkpoints and reported usage. Resume via dsh_start_task with resume_job_id and new instructions."""
+    try:
+        _preflight(policy_only=True)
+    except ValueError:
+        return json.dumps(_error("policy_denied", "Check local policy"))
     folder=str(Path(cwd).resolve()) if cwd else ""
     jobs=[]
-    if folder and not POLICY.contains(folder):
+    if folder and not POLICY.contains(folder,scope_id):
         return json.dumps(_error("policy_denied","Directory not allowed"))
     if (_PLUGIN or scope_id) and not routing.valid(scope_id,cwd.strip() or None):
         return json.dumps(_error("selection_required","Use the current scope_id."))
@@ -1964,16 +2056,16 @@ def dsh_jobs(cwd: str="", limit: int=15, active_only: bool=False, scope_id: str=
 
 
 if _EXTENDED:
-    def _inventory(kind="", cwd=""):
-        if cwd and not POLICY.contains(cwd):
+    def _inventory(kind="", cwd="", tag=""):
+        if cwd and not POLICY.contains(cwd,tag):
             return json.dumps(_error("policy_denied","Project outside allowed roots"))
-        if guard.Policy.load(DSH_HOME) != POLICY:
+        if runtime_config.live_policy(DSH_HOME) != POLICY:
             return json.dumps(_error("policy_denied","Policy changed. Restart the bridge."))
         with _JOBS_LOCK:
             evidence = _EVIDENCE.copy()
         if _RUNTIME.refresh() != _ACTIVE_ENV:
             return json.dumps(_error("environment","Environment changed. Restart the bridge."))
-        report = caps.inventory(DSH_HOME,POLICY,cwd,user=_ACTIVE_ENV.user,evidence=evidence)
+        report = caps.inventory(DSH_HOME,POLICY,cwd,tag=tag,user=_ACTIVE_ENV.user,evidence=evidence)
         if kind:
             report["items"] = [r for r in report["items"] if r["kind"] == kind]
         report["installation"] = _ACTIVE_ENV.namespace()

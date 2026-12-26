@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 import time
 
-from . import backends, events, interactions, policy, pricing, runtime_config, scope
+from . import backends, codex_worker, events, interactions, policy, pricing, runtime_config, scope
 
 TOOLS = {"dsh_ready", "dsh_delegate", "dsh_follow",
          "dsh_list_pending_interactions", "dsh_respond_interaction", "dsh_read_events"}
@@ -43,15 +43,41 @@ def _record(b, event_id, kind, **fields):
         return dict(ok=False, reason="write_failed", error=type(exc).__name__)
 
 
-def project(b, cwd, tag):
-    b._preflight()
-    if not cwd or not scope.valid(tag, cwd) or not b.POLICY.contains(cwd) or not Path(cwd).is_dir():
+def project(b, cwd, tag, *, require_dsh=True):
+    if require_dsh:
+        b._preflight()
+    else:
+        b._preflight(policy_only=True)
+    if not cwd or not scope.valid(tag, cwd) or not b.POLICY.contains(cwd, tag) or not Path(cwd).is_dir():
         raise policy.Denied("Select an authorized project with the current hook scope")
     return str(Path(cwd).resolve())
 
 
-def ready(b, cwd, tag):
-    folder = project(b, cwd, tag)
+def ready(b, cwd, tag, executor="dsh"):
+    if executor not in ("dsh", "codex"):
+        return fail("invalid_executor")
+    folder = project(b, cwd, tag, require_dsh=executor == "dsh")
+    if executor == "codex":
+        config, _ = runtime_config.load(b.DSH_HOME, b.POLICY)
+        if not config.get("codex_enabled", True):
+            return fail("codex_disabled", executor="codex")
+        configured = str(config.get("codex_exe") or "")
+        exe = codex_worker.executable(configured) if configured else codex_worker.executable()
+        if not exe:
+            return fail("codex_unavailable", executor="codex")
+        if not codex_worker.permitted(b.POLICY, configured):
+            return fail("codex_requires_local_opt_in", executor="codex")
+        codex_status = codex_worker.status(config, b.POLICY)
+        return dict(ok=True, executor="codex", effective_permission="read-only",
+                    ephemeral=True, login_verified=False, max_parallel=b._LIMIT,
+                    read_token_budget=config.get("read_token_budget", 0),
+                    evidence="goal and review_files only", max_input_bytes=codex_worker.MAX_INPUT,
+                    codex_enabled=True,
+                    codex_model=str(config.get("codex_model") or ""),
+                    codex_reasoning_effort=str(config.get("codex_reasoning_effort") or ""),
+                    codex_timeout_sec=config.get("codex_timeout_sec", 0),
+                    codex_exe_source=codex_status.get("source", "missing"),
+                    codex_status=codex_status)
     catalog = json.loads(b.dsh_list_models())
     if catalog.get("reason"):
         return fail("configuration")
@@ -64,10 +90,12 @@ def ready(b, cwd, tag):
     rt = runtime_config.snapshot(b.DSH_HOME, b.POLICY, providers, catalog.get("default_model") or {}, cooldowns=cooling)
     has_models = sum(len(p["models"]) for p in providers) > 0
     info = dict(
-        ok=has_models,
+        ok=has_models, executor="dsh",
         maximum=b.POLICY.maximum,
         effective_permission=rt["effective_permission"],
-        superagent=rt["superagent"],
+        superagent=rt["superagent_active"],
+        agent_preset=rt["agent_preset"],
+        context_compact_tokens=rt["context_compact_tokens"],
         isolation=rt["session_mode"],
         session_mode=rt["session_mode"],
         max_parallel=b._LIMIT,
@@ -86,6 +114,9 @@ def ready(b, cwd, tag):
         budget_mode=rt.get("budget_mode", "autonomous"),
         budget_source=rt.get("budget_source", "default"),
     )
+    if rt["agent_preset"] not in runtime_config.HEADLESS_PRESETS:
+        info.update(ok=False, reason="unsupported_preset")
+        return info
     if not has_models:
         info["reason"] = "no_allowed_provider"
         return info
@@ -94,7 +125,7 @@ def ready(b, cwd, tag):
     rates = pricing.load(b.DSH_HOME)
     info["local_prices"] = bool(rates.prices)
     if b._EXTENDED:
-        report = json.loads(b._inventory(cwd=folder))
+        report = json.loads(b._inventory(cwd=folder, tag=tag))
         if report.get("reason"):
             return fail(report["reason"])
         items = report["items"]
@@ -128,6 +159,8 @@ def job_summary(b, row, tag):
         action = "wait"
     elif state == "completed":
         action = "review_result" if result else "inspect_artifacts"
+        if not result and row.get("executor") == "codex":
+            action = "result_unavailable_after_restart"
     elif state == "interrupted":
         action = "inspect_before_confirmed_resume"
     elif reason == "handoff_required":
@@ -137,7 +170,7 @@ def job_summary(b, row, tag):
     else:
         action = "stop_and_inspect"
     attempts = result.get("attempts") or []
-    return dict(job_id=jid, task_id=task, index=row["delegation"]["index"], status=state,
+    return dict(job_id=jid, task_id=task, executor=row.get("executor","dsh"), index=row["delegation"]["index"], status=state,
                 phase=progress.get("phase"), steps=progress.get("steps"), reason=reason,
                 next=action, verification="passed" if verified else "failed" if verified is False else "not_run",
                 checks=snap.get("checks",[]), result_available=bool(result), text=text[:6000],
@@ -153,25 +186,33 @@ def job_summary(b, row, tag):
 def status(b, tag, run):
     if not scope.valid(tag) or not re.fullmatch(r"run_[a-f0-9]{32}", run):
         return fail("unknown_run")
-    try:
-        b._preflight()
-    except Exception:
-        return fail("restart_required")
     with b._journal() as db:
         rows = [json.loads(raw) for raw, in db.execute(
             """SELECT data FROM jobs WHERE json_extract(data,'$.delegation.run_id')=?
                AND json_extract(data,'$.scope_id')=? ORDER BY json_extract(data,'$.delegation.index')""",
             (run,tag))]
-    if not rows or not all(b.POLICY.accepts_row(r) for r in rows):
+    if not rows:
+        return fail("unknown_run")
+    executor = rows[0].get("executor", "dsh")
+    try:
+        if executor == "codex":
+            b._preflight(policy_only=True)
+        else:
+            b._preflight()
+    except Exception:
+        return fail("restart_required")
+    if not all(b.POLICY.accepts_row(r) and r.get("executor", "dsh") == executor for r in rows):
         return fail("unknown_run")
     jobs = [job_summary(b,row,tag) for row in rows]
     count = rows[0]["delegation"]["count"]
     pending = any(j["status"] in b._ACTIVE for j in jobs)
     terminal_count = sum(1 for j in jobs if j["status"] not in b._ACTIVE)
     complete = len(rows)==count and all(j["status"]=="completed" for j in jobs)
+    if executor == "codex" and not all(j["result_available"] for j in jobs):
+        complete = False
     summary_ready = len(rows)==count and terminal_count==count
     known = sum(j["tokens"] or 0 for j in jobs)
-    return dict(ok=True,run_id=run,jobs=jobs,expected=count,pending=pending,
+    return dict(ok=True,run_id=run,executor=executor,jobs=jobs,expected=count,pending=pending,
                 terminal_count=terminal_count,summary_ready=summary_ready,
                 outcome="partial_submission" if len(rows)!=count else "running" if pending else
                         "completed" if complete else "needs_review",
@@ -272,15 +313,33 @@ async def follow(b, tag, run, seconds, after_seq=0):
     return report
 
 
-def submit(b, cwd, tag, goal, parallel, previous, request_id, write, files, budget, mode, repairs):
-    folder = project(b,cwd,tag)
+def submit(b, cwd, tag, goal, parallel, previous, request_id, write, files, budget, mode, repairs,
+           executor="dsh", review_files=None):
+    if executor not in ("dsh", "codex"):
+        return fail("invalid_executor")
+    codex = executor == "codex"
+    review_files = review_files or []
+    if codex and (write or previous or repairs or mode == "economy"):
+        return fail("codex_read_only_ephemeral", executor=executor)
+    if (review_files and not codex) or len(review_files) > 16:
+        return fail("invalid_review_files")
+    folder = project(b,cwd,tag,require_dsh=not codex)
+    rt_cfg, _rt_status = runtime_config.load(b.DSH_HOME, b.POLICY)
+    if codex:
+        if not rt_cfg.get("codex_enabled", True):
+            return fail("codex_disabled", executor=executor)
+        configured = str(rt_cfg.get("codex_exe") or "")
+        exe = codex_worker.executable(configured) if configured else codex_worker.executable()
+        if not exe:
+            return fail("codex_unavailable", executor=executor)
+        if not codex_worker.permitted(b.POLICY, configured):
+            return fail("codex_requires_local_opt_in", executor=executor)
     goals = [goal.strip()] + [item.strip() for item in parallel]
     count = len(goals)
     if (count>b._LIMIT or not all(0<len(g)<=32000 for g in goals) or len(set(goals))!=count
             or mode not in ("auto","default","economy") or budget<0
             or len(request_id)>120 or len(files)>100 or repairs<0):
         return fail("invalid_plan")
-    rt_cfg, _rt_status = runtime_config.load(b.DSH_HOME, b.POLICY)
     if budget == 0:
         # Tool parameter 0 keeps its meaning: use the live config. A configured value of 0 is
         # autonomous mode (no bridge default cap), so the task runs unlimited (token_budget=0).
@@ -299,50 +358,63 @@ def submit(b, cwd, tag, goal, parallel, previous, request_id, write, files, budg
     if write and mode=="economy":
         return fail("writes_use_default_model")
     key = str(Path(folder)).casefold()
-    fingerprint = digest([goals,previous,write,files,budget,mode,repairs])
+    # Preserve existing DSH run identifiers. Distinct executors have independent replay keys.
+    plan = [goals, previous, write, files, budget, mode, repairs]
+    if codex:
+        key = "codex:" + key
+        plan.extend([executor, review_files])
+    fingerprint = digest(plan)
     run = "run_"+digest([tag,key,("id",request_id) if request_id else ("plan",fingerprint)])[:32]
     if previous:
         with b._journal() as db:
             prior = b._read(db,previous)
-        if (not prior or prior.get("scope_id")!=tag or prior["cwd"]!=folder
+        if (not prior or prior.get("executor","dsh")!="dsh" or prior.get("scope_id")!=tag or prior["cwd"]!=folder
                 or not b.POLICY.accepts_row(prior) or not prior.get("delegation")
                 or not prior.get("session_id") or prior["status"]!="completed"):
             return fail("select_completed_delegation")
         task = b._plain_task_id(prior)
-    economy = mode=="economy" or (mode=="auto" and not write and not previous
+    economy = mode=="economy" or (not codex and mode=="auto" and not write and not previous
                                    and bool(pricing.load(b.DSH_HOME).prices))
     # Authorize at most one same-provider retry for independent reads. The
     # executor still decides whether a failure is transient and resumable.
-    write_perm = "danger-full-access" if (write and rt_cfg.get("superagent")) else "workspace-write"
-    retry_read = not write and not previous
+    ceiling = runtime_config.effective_permission(rt_cfg, b.POLICY)
+    if write and ceiling == "read-only":
+        return fail("policy_denied", executor=executor)
+    write_perm = "danger-full-access" if rt_cfg.get("superagent") and ceiling == "danger-full-access" else "workspace-write"
+    retry_read = not codex and not write and not previous
     accepted = []
     for i, instruction in enumerate(goals):
         marker = dict(run_id=run,index=i,count=count,fingerprint=fingerprint)
+        if codex:
+            marker["executor"] = executor
         options = dict(task=instruction,scope_id=tag,cwd=cwd,intent="continue" if previous else "new",
                        task_id=task if previous else f"auto-{run[4:]}-{i+1}",
                        permission_mode=write_perm if write else "read-only",
                        token_budget=budget//count + int(i<budget%count),verify_files=files,
                        max_repairs=repairs,auto_fallback=retry_read,max_fallbacks=1 if retry_read else 0)
+        if codex:
+            options["task_id"] = f"codex-{run[4:]}-{i+1}"
         if economy:
             options.update(routing_mode="economy",expected_input_tokens=1024+len(instruction),
                            expected_output_tokens=1024)
         bound = inspect.signature(b.dsh_start_task).bind(**options)
         bound.apply_defaults()
-        response = b._submit(dict(bound.arguments),True,expected_job=previous or None,delegation=marker)
+        extra = {"review_files": review_files} if codex else {}
+        response = b._submit(dict(bound.arguments),True,expected_job=previous or None,delegation=marker, **extra)
         if not response.get("job_id"):
             return dict(response,run_id=run,accepted=accepted)
         accepted.append(response["job_id"])
     _record(b, f"{run}:queued", "queued", scope_id=tag, run_id=run, job_id="", task_id="",
-            payload=dict(expected=count, write=bool(write), mode=mode))
+            payload=dict(expected=count, write=bool(write), mode=mode, executor=executor))
     return dict(ok=True,run_id=run)
 
 
 def register(b):
     @b.mcp.tool()
-    def dsh_ready(cwd: str, scope_id: str) -> str:
-        """Before delegating, discover local DSH capabilities, limits and plugin readiness. No model call."""
+    def dsh_ready(cwd: str, scope_id: str, executor: str="dsh") -> str:
+        """Check only the selected executor (dsh or codex). No model call or login check."""
         try:
-            return encode(ready(b,cwd,scope_id))
+            return encode(ready(b,cwd,scope_id,executor))
         except Exception:
             return encode(fail("check_project_policy_or_environment"))
 
@@ -350,8 +422,11 @@ def register(b):
     async def dsh_delegate(goal: str, cwd: str, scope_id: str, parallel_goals: list[str] | None=None,
                            continue_from: str="", request_id: str="", write: bool=False,
                            verify_files: list[str] | None=None, token_budget: int=0,
-                           strategy: str="auto", max_repairs: int=0, wait_seconds: int=5) -> str:
+                           strategy: str="auto", max_repairs: int=0, wait_seconds: int=5,
+                           executor: str="dsh", review_files: list[str] | None=None) -> str:
         """Delegate a concrete project goal without a task ID. Pass current hook scope and absolute cwd.
+        Choose executor=dsh (default) or codex directly. Codex is read-only and ephemeral:
+        supply evidence in goal or authorized relative UTF-8 review_files, no tools or continuation.
         Add up to two independent read-only goals to run concurrently. For the same task pass its latest
         completed job_id as continue_from. Identical requests reuse jobs. A fresh request_id starts distinct
         work. Use write only for authorized project edits. verify_files checks relative files. Soft budget
@@ -363,7 +438,7 @@ def register(b):
             return encode(fail("invalid_wait"))
         try:
             reply = await asyncio.to_thread(submit,b,cwd,scope_id,goal,parallel_goals or [],
-                continue_from,request_id,write,verify_files or [],token_budget,strategy,max_repairs)
+                continue_from,request_id,write,verify_files or [],token_budget,strategy,max_repairs,executor,review_files)
             if not reply.get("ok"):
                 return encode(dict(replay_assessment(delivered=True), **reply))
             result = await follow(b,scope_id,reply["run_id"],wait_seconds,0)
@@ -429,7 +504,7 @@ def register(b):
                         limit: int = 100) -> str:
         """Read persisted events after_seq cursor in ascending seq order for this scope."""
         try:
-            project(b, cwd, scope_id)
+            project(b, cwd, scope_id, require_dsh=False)
         except policy.Denied:
             return encode(fail("policy_denied"))
         store = _store(b)

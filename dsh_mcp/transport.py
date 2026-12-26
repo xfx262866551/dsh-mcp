@@ -19,6 +19,8 @@ def create_server(plugin=None):
         name="dsh",
         instructions=(
             "When dsh_delegate is available, consider it proactively for substantial project work. "
+            "Select executor=dsh (default) or executor=codex on both dsh_ready and dsh_delegate. "
+            "Codex takes independent read-only goals with optional review_files. Never silently switch executors. "
             "Use dsh_ready for local capabilities and dsh_follow for pending results. Inspect evidence. "
             "When using the bundled plugin pass the current hook scope_id to run, start, sessions, jobs and get_task. "
             "Only declare required_plugins or optional_plugins after reviewing dsh_list_plugins if present. "

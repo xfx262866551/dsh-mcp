@@ -235,6 +235,9 @@ def create_interaction(target, kind, scope_id, cwd, job_id, task_id, prompt,
     expires_at = stamp + ttl
 
     def action(db):
+        from .history import removed
+        if job and removed(db, "job", job):
+            return _fail("session_removed", iid)
         existing = db.execute("SELECT 1 FROM interactions WHERE interaction_id=?", (iid,)).fetchone()
         if existing:
             return _fail("duplicate", iid, status="pending")

@@ -10,7 +10,7 @@ import tempfile
 from zipfile import ZipFile, ZIP_DEFLATED
 
 ROOT = Path(__file__).resolve().parents[1]
-MODULES = """__init__ __main__ acp backends capabilities context dashboard dashboard_ui delegation events
+MODULES = """__init__ __main__ acp backends capabilities codex_worker context dashboard dashboard_ui delegation events history
 interactions panel panel_ui discovery execution policy pricing runtime_config scheduler
 scope server sessions transport verification worktrees repair version_info updates""".split()
 FILES = """README.md README.en.md CHANGELOG.md LICENSE CONTRIBUTING.md SECURITY.md pyproject.toml .gitignore
@@ -21,7 +21,7 @@ plugins/antigravity/plugin.json plugins/antigravity/skills/dsh-delegate/SKILL.md
 FILES += [f"dsh_mcp/{name}.py" for name in MODULES]
 FILES += [f"ops/{name}.py" for name in
           "m0_package m0_probe m0_local m1_local m21_trial m22_trial m4_compare m5_trial m6_trial m7_trial m10_trial release installed_smoke".split()]
-FILES += [f"tests/test_{name}.py" for name in "bridge discovery m0 m1 m2 m22 m3 m4 m5 m6 m65 m7 m8 m9 m10 m11 m14 m15_budget m15_events m15_interactions m15_backends m15_recovery m16_core m16_ui m16_wiring".split()]
+FILES += [f"tests/test_{name}.py" for name in "bridge discovery m0 m1 m2 m22 m3 m4 m5 m6 m65 m7 m8 m9 m10 m11 m14 m15_budget m15_events m15_interactions m15_backends m15_recovery m16_core m16_ui m16_wiring history m18 m19 m20_codex_config m21".split()]
 PRIVATE = re.compile(r"(?i)(?:[a-z]:[\\/]+users[\\/]+(?!public)|-----BEGIN [A-Z ]*PRIVATE KEY|"
                      r"(?:gh[pousr]_|github_pat_|sk-)[a-z0-9_-]{20,}|"
                      r"(?:api[_-]?key|password|token)[\"']?\s*[:=]\s*[\"'][a-z0-9_\-./+]{24,})")
@@ -66,8 +66,13 @@ def build(out):
         with ZipFile(archive,"w",ZIP_DEFLATED) as z:
             for name in sorted(FILES):
                 z.write(source/name,name)
-        subprocess.run([sys.executable,"-m","pip","wheel","--no-deps","--no-build-isolation",
-                        "--no-index","--no-cache-dir","-w",tmp,"."],cwd=source,check=True)
+        base = [sys.executable,"-m","pip","wheel","--no-deps"]
+        try:
+            subprocess.run(base+["--no-build-isolation","--no-index","--no-cache-dir","-w",tmp,"."],
+                           cwd=source,check=True)
+        except subprocess.CalledProcessError:
+            # Fall back to an isolated build so unrelated global packages cannot block packaging.
+            subprocess.run(base+["--no-cache-dir","-w",tmp,"."],cwd=source,check=True)
         wheel, = Path(tmp).glob("*.whl")
         check_wheel(wheel)
         out.mkdir(parents=True,exist_ok=False)

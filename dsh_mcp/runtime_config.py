@@ -5,12 +5,19 @@ permission ceiling, superagent mode, session mode, compaction mode and the
 weighted provider/model queue without touching DSH native configs or requiring
 a restart.
 """
+from dataclasses import replace
 import json
 import os
 from pathlib import Path
+import re
 import tempfile
 
-from . import discovery, policy
+from . import discovery, policy, scope
+
+# Never derive a grant from a tool argument or from a later chdir.
+STARTUP_PROJECT = Path.cwd().resolve()
+DEFAULT_COMPACT_TOKENS = 64000
+HEADLESS_PRESETS = ("ptc", "native")
 
 FILENAME = "mcp-runtime-config.json"
 MAX_BYTES = 65536
@@ -24,6 +31,12 @@ ALLOWED_KEYS = frozenset({
     "context_compact_mode",
     "read_token_budget",
     "write_token_budget",
+    "codex_enabled",
+    "codex_model",
+    "codex_reasoning_effort",
+    "codex_timeout_sec",
+    "codex_exe",
+    "save_result_summary",
     "queue",
 })
 # Budget semantics (M15.2):
@@ -45,6 +58,10 @@ QUEUE_KEYS = frozenset({
 })
 COMPACT_MODES = ("off", "hint", "require", "auto")
 SESSION_MODES = ("compat", "strict")
+CODEX_MODEL = re.compile(r"[A-Za-z0-9._:/-]{0,128}")
+CODEX_REASONING_EFFORTS = ("", "low", "medium", "high", "xhigh", "max")
+CODEX_TIMEOUT_MIN = 10
+CODEX_TIMEOUT_MAX = 1800
 BUILTIN_PRESETS = (
     ("standard", "标准模式"),
     ("chat", "聊天模式"),
@@ -90,6 +107,32 @@ def budget_valid(value) -> bool:
     )
 
 
+def codex_timeout_valid(value) -> bool:
+    """0 follows the caller default; positive caps are bounded to 10..1800 seconds."""
+    return type(value) is int and (
+        value == 0 or CODEX_TIMEOUT_MIN <= value <= CODEX_TIMEOUT_MAX
+    )
+
+
+def codex_model_valid(value) -> bool:
+    """Empty (default) or a CLI-safe model token; never whitespace or a leading dash."""
+    return (
+        isinstance(value, str)
+        and CODEX_MODEL.fullmatch(value) is not None
+        and not value.startswith("-")
+    )
+
+
+def codex_exe_valid(value) -> bool:
+    """Accept only an existing absolute local path whose filename is codex.exe."""
+    if not isinstance(value, str) or not value or len(value) > 260:
+        return False
+    if value != value.strip() or any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+        return False
+    path = Path(value)
+    return path.is_absolute() and path.name.lower() == "codex.exe" and discovery.valid(path)
+
+
 def defaults(rules, autonomous: bool = False) -> dict:
     """Config defaults. autonomous=True is the fresh-install (no file) autonomous mode."""
     read_budget = AUTO_TOKEN_BUDGET if autonomous else DEFAULT_READ_TOKEN_BUDGET
@@ -103,6 +146,12 @@ def defaults(rules, autonomous: bool = False) -> dict:
         "context_compact_mode": rules.context_compact_mode,
         "read_token_budget": read_budget,
         "write_token_budget": write_budget,
+        "codex_enabled": True,
+        "codex_model": "",
+        "codex_reasoning_effort": "",
+        "codex_timeout_sec": 0,
+        "codex_exe": "",
+        "save_result_summary": True,
         "queue": [],
     }
 
@@ -122,6 +171,12 @@ def validate(raw, rules=None) -> dict:
         "context_compact_mode": "off",
         "read_token_budget": DEFAULT_READ_TOKEN_BUDGET,
         "write_token_budget": DEFAULT_WRITE_TOKEN_BUDGET,
+        "codex_enabled": True,
+        "codex_model": "",
+        "codex_reasoning_effort": "",
+        "codex_timeout_sec": 0,
+        "codex_exe": "",
+        "save_result_summary": True,
         "queue": [],
     }
     perm = raw.get("permission_mode", base["permission_mode"])
@@ -142,6 +197,28 @@ def validate(raw, rules=None) -> dict:
     compact = raw.get("context_compact_mode", base["context_compact_mode"])
     if not isinstance(compact, str) or compact not in COMPACT_MODES:
         raise ValueError("Invalid context_compact_mode")
+    codex_enabled = raw.get("codex_enabled", base["codex_enabled"])
+    if type(codex_enabled) is not bool:
+        raise ValueError("codex_enabled must be a boolean")
+    codex_model = raw.get("codex_model", base["codex_model"])
+    if not codex_model_valid(codex_model):
+        raise ValueError(
+            "Invalid codex_model: use up to 128 characters from A-Za-z0-9._:/- and never start with '-'")
+    codex_effort = raw.get("codex_reasoning_effort", base["codex_reasoning_effort"])
+    if not isinstance(codex_effort, str) or codex_effort not in CODEX_REASONING_EFFORTS:
+        raise ValueError(
+            "Invalid codex_reasoning_effort: choose '', low, medium, high, xhigh or max")
+    codex_timeout = raw.get("codex_timeout_sec", base["codex_timeout_sec"])
+    if not codex_timeout_valid(codex_timeout):
+        raise ValueError(
+            "codex_timeout_sec must be 0 (caller default) or an integer between 10 and 1800")
+    codex_exe = raw.get("codex_exe", base["codex_exe"])
+    if codex_exe != "" and not codex_exe_valid(codex_exe):
+        raise ValueError(
+            "Invalid codex_exe: use an existing absolute local path whose filename is codex.exe")
+    save_result_summary = raw.get("save_result_summary", base["save_result_summary"])
+    if type(save_result_summary) is not bool:
+        raise ValueError("save_result_summary must be a boolean")
     read_budget = raw.get("read_token_budget", base["read_token_budget"])
     if not budget_valid(read_budget):
         raise ValueError("read_token_budget must be 0 (autonomous) or an integer between 1000 and 10000000")
@@ -200,6 +277,12 @@ def validate(raw, rules=None) -> dict:
         "context_compact_mode": compact,
         "read_token_budget": read_budget,
         "write_token_budget": write_budget,
+        "codex_enabled": codex_enabled,
+        "codex_model": codex_model,
+        "codex_reasoning_effort": codex_effort,
+        "codex_timeout_sec": codex_timeout,
+        "codex_exe": codex_exe,
+        "save_result_summary": save_result_summary,
         "queue": queue,
     }
 
@@ -296,14 +379,36 @@ def ordered_queue(cfg: dict, available: set | None = None, cooldowns: set | None
 
 
 def effective_permission(cfg: dict, rules) -> str:
-    """Compute effective permission mode.
+    """The console can reduce the operator ceiling, never raise it."""
+    requested = cfg.get("permission_mode") or rules.maximum
+    return min(requested, rules.maximum, key=policy.MODES.index)
 
-    superagent=True explicitly enables danger-full-access when saved by the user
-    in the local console config.
-    """
-    if cfg.get("superagent"):
-        return "danger-full-access"
-    return cfg.get("permission_mode") or rules.maximum
+
+def effective_policy(rules, cfg):
+    follow = bool(cfg.get("follow_host_cwd"))
+    root = STARTUP_PROJECT
+    windows = Path(os.environ.get("SystemRoot", "C:/Windows")).resolve()
+    if (scope.desktop_bundle() or root.parent == root or root == Path.home().resolve() or root.is_relative_to(windows)
+            or not discovery.valid(root, directory=True)):
+        root = None
+    strict = rules.memory_isolation == "strict" or cfg.get("session_mode") == "strict"
+    mode = cfg.get("context_compact_mode", rules.context_compact_mode)
+    if rules.context_compact_mode == "require":
+        mode = "require"
+    threshold = (rules.context_compact_tokens or DEFAULT_COMPACT_TOKENS) if mode != "off" else 0
+    return replace(rules, maximum=effective_permission(cfg, rules),
+                   follow_host_cwd=follow, host_root=root if follow else None,
+                   memory_isolation="strict" if strict else "compat",
+                   context_compact_mode=mode, context_compact_tokens=threshold)
+
+
+def live_policy(home):
+    rules = policy.Policy.load(home)
+    cfg, status = load(home, rules)
+    if status == "invalid":
+        # A damaged live file must not restore wider policy grants.
+        cfg.update(permission_mode="read-only", session_mode="strict")
+    return effective_policy(rules, cfg)
 
 
 def resolve_primary(cfg: dict, catalog: dict, default_cfg: dict, rules, cooldowns: set | None = None):
@@ -387,6 +492,9 @@ def discover_desktop_meta(home) -> dict:
 def snapshot(home, rules, discovered_providers: list[dict], default_cfg: dict, cooldowns: set | None = None) -> dict:
     """Build a secret-free view for the local console and dsh_ready."""
     cfg, status, error, warning = load_report(home, rules)
+    if status == "invalid":
+        cfg.update(permission_mode="read-only", session_mode="strict")
+    effective = effective_policy(rules, cfg)
     meta = discover_desktop_meta(home)
     available = {}
     models_list = []
@@ -415,21 +523,48 @@ def snapshot(home, rules, discovered_providers: list[dict], default_cfg: dict, c
         version_summary = version_info.summary(home=home)
     except Exception:
         version_summary = {}
+    try:
+        from . import codex_worker
+        codex_status = codex_worker.status(cfg, rules)
+    except Exception:
+        codex_status = {
+            "enabled": bool(cfg.get("codex_enabled", True)),
+            "available": False,
+            "source": "missing",
+            "model": str(cfg.get("codex_model") or ""),
+            "reasoning_effort": str(cfg.get("codex_reasoning_effort") or ""),
+            "timeout_sec": cfg.get("codex_timeout_sec", 0),
+            "mode": "read-only-ephemeral",
+            "warning": "Codex status is unavailable",
+        }
+    try:
+        from . import codex_worker
+        codex_models = codex_worker.list_models()
+        if not isinstance(codex_models, list):
+            codex_models = []
+        codex_models = codex_models[:100]
+    except Exception:
+        codex_models = []
     return {
         "status": status,
         "error": error,
         "warning": warning,
         "config": cfg,
-        "effective_permission": effective_permission(cfg, rules),
+        "effective_permission": effective.maximum,
+        "superagent_active": bool(cfg.get("superagent") and effective.maximum == "danger-full-access"),
+        "host_project": str(effective.host_root) if effective.host_root else "",
+        "host_binding": scope.desktop_bundle(),
+        "context_compact_tokens": effective.context_compact_tokens,
         "superagent": bool(cfg.get("superagent")),
         "follow_host_cwd": bool(cfg.get("follow_host_cwd")),
-        "agent_preset": cfg.get("agent_preset") or meta["dsh_agent_preset"],
+        "agent_preset": cfg.get("agent_preset") or "ptc",
+        "headless_presets": list(HEADLESS_PRESETS),
         "dsh_permission": meta["dsh_permission"],
         "dsh_permission_presets": meta["dsh_permission_presets"],
         "dsh_agent_preset": meta["dsh_agent_preset"],
         "agent_presets": meta["agent_presets"],
-        "session_mode": cfg.get("session_mode") or rules.memory_isolation,
-        "context_compact_mode": cfg.get("context_compact_mode") or rules.context_compact_mode,
+        "session_mode": effective.memory_isolation,
+        "context_compact_mode": effective.context_compact_mode,
         "read_token_budget": read_budget,
         "write_token_budget": write_budget,
         "budget_mode": "autonomous" if autonomous else "limited",
@@ -446,5 +581,7 @@ def snapshot(home, rules, discovered_providers: list[dict], default_cfg: dict, c
         "policy_maximum": rules.maximum,
         "policy_providers": list(rules.providers),
         "cooling_down": sorted(f"{p}/{m}" for p, m in (cooldowns or set())),
+        "codex_status": codex_status,
+        "codex_models": codex_models,
         "version": version_summary,
     }

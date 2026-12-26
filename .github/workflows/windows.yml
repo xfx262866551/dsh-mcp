@@ -56,6 +56,7 @@ jobs:
           python -c "from hashlib import sha256; from pathlib import Path; p=Path('dist/release/dsh-mcp-antigravity-plugin.zip'); s=Path('dist/release/SHA256SUMS.txt'); s.write_text(s.read_text(encoding='ascii')+sha256(p.read_bytes()).hexdigest()+'  '+p.name+'\n',encoding='ascii')"
       - uses: softprops/action-gh-release@v2
         with:
+          prerelease: ${{ contains(github.ref_name, 'rc') || contains(github.ref_name, 'alpha') || contains(github.ref_name, 'beta') }}
           files: |
             dist/release/*.whl
             dist/release/dsh-mcp-source.zip

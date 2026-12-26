@@ -27,6 +27,12 @@ textarea{width:100%;min-height:86px;background:inherit;color:inherit;border:1px 
 [data-theme=dark] :is(#cfgWarning,#warning,#updatePane .updWarn){background:#3a2a12;color:#ffd08a}
 [data-theme=dark] .preChip{background:#2c3d67;color:#cfe0ff}
 [data-theme=dark] .policyOff{color:#ffd08a}
+[data-theme=dark] .codexSafe,[data-theme=dark] .codexOn{background:#163b38!important;color:#8ef0df!important}
+[data-theme=dark] .codexMissing{background:#3a2a12!important;color:#ffd08a!important}
+[data-theme=dark] .codexOff{background:#25374d!important;color:#b8cbe1!important}
+[data-theme=dark] #cfgCodexStatus code{background:#162438;border-color:#38516d}
+[data-theme=dark] #cfgCodexWarn{color:#ffd08a}
+[data-theme=dark] #cfgCodexModelHint,[data-theme=dark] #cfgCodexModelReason{color:#b8cbe1}
 @media(max-width:600px){
  .bar span{white-space:nowrap;bottom:-20px;font-size:10px}.graphs{padding-bottom:30px}
  .stats div{padding:0 8px}.stats strong{font-size:20px}
@@ -63,7 +69,7 @@ function resize(){
   if(inline&&ready)send({method:'ui/notifications/size-changed',params:{height:$('dialog').open?760:Math.max(145,Math.ceil(document.body.getBoundingClientRect().height)+4)}})
 }
 function clearView(){
-  epoch++;page=0;code='';data=null;busy=false;$('dialog').close();$('main').hidden=inline;
+  chosen.clear();$('#historyMsg').textContent='';epoch++;page=0;code='';data=null;busy=false;$('dialog').close();$('main').hidden=inline;
   $('#card').hidden=true;$('#link').hidden=!inline;$('#code').value='';$('#code').type='password';
   $('#bind').hidden=false;$('#reveal').hidden=true;$('#reveal').textContent='显示查看码';
   for(const k of ['#card','tbody','article','#metrics','#donut','#bars','#updatePane']){const el=$(k);if(el)el.replaceChildren()}
@@ -101,11 +107,17 @@ function showCard(r){
   const card=$('#card');card.hidden=false;
   if(!r){card.textContent='此任务暂无可见作业。';resize();return}
   const over=r.status==='completed'&&r.budget_exceeded;
-  card.innerHTML='<div class="row"><strong>DSH · '+esc(r.task)+'</strong><b'+(over?' style="color:#b45309"':'')+'>'+esc(over?'已完成（超预算）':(labels.get(r.status)||'未知'))+'</b></div>'+
+  const elapsed=typeof r.elapsed_sec==='number'?r.elapsed_sec:Math.max(0,(r.end||data.now)-r.at);
+  const silent=r.status==='running'&&typeof r.silent_sec==='number'?r.silent_sec:null;
+  card.innerHTML='<div class="row"><strong>'+(r.executor==='codex'?'Codex':'DSH')+' · '+esc(r.task)+'</strong><b'+(over?' style="color:#b45309"':'')+'>'+esc(over?'已完成（超预算）':(labels.get(r.status)||'未知'))+'</b></div>'+
     '<p>'+fmt(r.steps)+' 步　'+fmt(r.tools)+' 次工具调用　'+fmt(r.total)+(r.partial?'*':'')+' Token</p>'+
     (r.budget&&r.net!=null?'<meter min="0" max="'+r.budget+'" value="'+r.net+'"></meter>':'')+
-    '<small>更新于 '+clock(data.now)+'　耗时 '+Math.max(0,(r.end||data.now)-r.at)+' 秒</small>　<button>详情</button>';
+    '<small>更新于 '+clock(data.now)+'　耗时 '+elapsed+' 秒'+(silent!=null?'　静默 '+silent+' 秒':'')+'</small>　<button>详情</button>'+
+    (r.result_summary?'<p class="resultSummary">结果摘要：'+esc(r.result_summary)+'</p>':'');
   $('section#card button').onclick=()=>$('tbody tr')?.click();resize()
+}
+async function sendHistory(payload){
+ return tool('dsh_control',{code,job_id:'',action:'history',instructions:JSON.stringify(payload),confirmed:true})
 }
 async function load(){
   if(!ready||busy||(inline&&!code))return;
@@ -164,12 +176,33 @@ function renderConfigRows(cfgData){
   $('#cfgCompact').value=cfgData.context_compact_mode;
   const rb=$('#cfgReadBudget');if(rb)rb.value=cfgData.read_token_budget??cfgData.config.read_token_budget??0;
   const wb=$('#cfgWriteBudget');if(wb)wb.value=cfgData.write_token_budget??cfgData.config.write_token_budget??0;
-  const ps=$('#cfgPreset');if(ps){ps.replaceChildren();ps.append(new Option('跟随 DSH 默认'+(cfgData.dsh_agent_preset?' ('+cfgData.dsh_agent_preset+')':''),''));for(const p of cfgData.agent_presets||[]){ps.append(new Option(p.label+' ('+p.id+')',p.id))}ps.value=cfgData.config.agent_preset||''}
+  const cs=cfgData.codex_status||{};
+  const cst=$('#cfgCodexState');
+  if(cst){cst.textContent=cs.enabled===false?'已停用':cs.available?'可用':'未检测到';cst.className='badge '+(cs.enabled===false?'codexOff':cs.available?'codexOn':'codexMissing')}
+  const cpath=$('#cfgCodexPath');if(cpath)cpath.textContent=cs.path||'未检测到 codex.exe';
+  const csrc=$('#cfgCodexSource');if(csrc)csrc.textContent='来源：'+(cs.source||'missing');
+  const cwarn=$('#cfgCodexWarn');if(cwarn){cwarn.hidden=!cs.warning;cwarn.textContent=cs.warning||''}
+  const ccfg=cfgData.config||{};
+  const css=$('#cfgSaveSummary');if(css)css.checked=ccfg.save_result_summary!==false;
+  const cen=$('#cfgCodexEnabled');if(cen)cen.checked=ccfg.codex_enabled!==false;
+  renderCodexModelOptions(Array.isArray(cfgData.codex_models)?cfgData.codex_models:[],ccfg.codex_model||'');
+  const ce=$('#cfgCodexEffort');if(ce)ce.value=ccfg.codex_reasoning_effort||'';
+  const ct=$('#cfgCodexTimeout');if(ct)ct.value=ccfg.codex_timeout_sec??0;
+  const cx=$('#cfgCodexExe');if(cx)cx.value=ccfg.codex_exe||'';
+  const ps=$('#cfgPreset');
+  if(ps){
+    const preset=cfgData.config.agent_preset||'';
+    ps.replaceChildren(new Option('默认（PTC）',''),new Option('PTC','ptc'),new Option('原生工具','native'));
+    if(preset&&!['ptc','native'].includes(preset))ps.append(new Option('此桌面模式不可用，请重新选择',preset));
+    ps.value=preset
+  }
   const fc=$('#cfgFollowCwd');if(fc){fc.checked=!!cfgData.follow_host_cwd;const rw=$('#cfgRootsWrap');if(rw)rw.hidden=fc.checked;fc.onchange=()=>{if(rw)rw.hidden=fc.checked}}
   const rt=$('#cfgRoots');if(rt&&Array.isArray(cfgData.policy_roots))rt.value=cfgData.policy_roots.join('\n');
   const top=cfgData.active_primary&&cfgData.active_primary.provider?cfgData.active_primary.provider+'/'+cfgData.active_primary.model:'无可用模型';
   const allowTip=cfgData.policy_providers&&cfgData.policy_providers.length?'策略白名单：'+cfgData.policy_providers.join(', '):'仅默认服务商';
-  $('#cfgStatus').textContent='状态：'+cfgData.status+' · DSH 桌面权限：'+(cfgData.dsh_permission||'未知')+' · 生效权限：'+cfgData.effective_permission+(cfgData.superagent?' (Superagent)':'')+' · 当前主选：'+top+' · '+allowTip;
+  $('#cfgStatus').textContent='状态：'+cfgData.status+' · DSH 桌面权限：'+(cfgData.dsh_permission||'未知')+' · 生效权限：'+cfgData.effective_permission+(cfgData.superagent_active?' (Superagent)':cfgData.superagent?' (Superagent 未生效)':'')+' · 当前主选：'+top+' · '+allowTip+
+    (cfgData.follow_host_cwd?(cfgData.host_binding?' · 当前项目由反重力会话确认':' · 启动目录：'+(cfgData.host_project||'不可用，请改用白名单')):'')+
+    (cfgData.context_compact_tokens?' · 压缩阈值：'+cfgData.context_compact_tokens:'');
   const cw=$('#cfgWarning');if(cw){const bad=cfgData.status==='invalid';cw.hidden=!bad;if(bad)cw.textContent='实时配置校验失败，已回退保守预算 100000/300000（非新装默认 0/0）。原因：'+(cfgData.error||'配置内容无效')+'。处理建议：'+(cfgData.warning||'修正配置文件后重新保存。')}
   renderVersionBar(cfgData.version_info||cfgData.version,cfgData.runtime_status||{status:cfgData.status,budget_mode:cfgData.budget_mode});
   const qmap=new Map((cfgData.config.queue||[]).map(x=>[x.provider+'::'+x.model,x]));
@@ -182,7 +215,7 @@ function renderConfigRows(cfgData){
     if(q.reasoningEffort&&!efforts.includes(q.reasoningEffort))opts.push('<option value="'+esc(q.reasoningEffort)+'" selected>'+esc(q.reasoningEffort)+'</option>');
     const tr=tb.insertRow();
     tr.className=allowed?'':'policyBlocked';
-    tr.innerHTML='<td><input type="checkbox" class="qe" '+((q.enabled&&allowed)?'checked ':'')+(allowed?'':'disabled title="策略白名单已禁用" ')+'></td><td>'+esc(m.provider)+'</td><td>'+esc(m.model)+'</td><td>'+(allowed?'允许':'<span class="policyOff">策略禁用（不在白名单）</span>')+'</td><td><input type="number" class="qw" min="1" max="1000" style="width:90px" value="'+(q.weight||100)+'"></td><td><select class="qr" style="width:120px">'+opts.join('')+'</select></td>';
+    tr.innerHTML='<td><input type="checkbox" class="qe" '+((q.enabled&&allowed)?'checked ':'')+(allowed?'':'disabled title="策略白名单已禁用" ')+'></td><td>'+healthDot(m.provider,m.model,cfgData)+'</td><td>'+esc(m.provider)+'</td><td>'+esc(m.model)+'</td><td>'+(allowed?'允许':'<span class="policyOff">策略禁用（不在白名单）</span>')+'</td><td><input type="number" class="qw" min="1" max="1000" style="width:90px" value="'+(q.weight||100)+'"></td><td><select class="qr" style="width:120px">'+opts.join('')+'</select></td>';
     tr.dataset.provider=m.provider;tr.dataset.model=m.model;tr.dataset.allowed=allowed?'1':'0';
   }
 }
@@ -208,7 +241,8 @@ async function saveConfig(){
   const roots=(!followHost&&$('#cfgRoots'))?$('#cfgRoots').value.split(/\r?\n/).map(s=>s.trim()).filter(Boolean):undefined;
   const readBudget=budgetValue('#cfgReadBudget',100000);
   const writeBudget=budgetValue('#cfgWriteBudget',300000);
-  const config={permission_mode:$('#cfgPerm').value,superagent:$('#cfgSuper').checked,follow_host_cwd:followHost,agent_preset:$('#cfgPreset')?$('#cfgPreset').value:'',session_mode:$('#cfgSession').value,context_compact_mode:$('#cfgCompact').value,read_token_budget:readBudget,write_token_budget:writeBudget,queue};
+  const codexTimeout=parseInt($('#cfgCodexTimeout')?.value,10);
+  const config={permission_mode:$('#cfgPerm').value,superagent:$('#cfgSuper').checked,follow_host_cwd:followHost,agent_preset:$('#cfgPreset')?$('#cfgPreset').value:'',session_mode:$('#cfgSession').value,context_compact_mode:$('#cfgCompact').value,read_token_budget:readBudget,write_token_budget:writeBudget,codex_enabled:$('#cfgCodexEnabled')?$('#cfgCodexEnabled').checked:true,codex_model:codexModelValue(),codex_reasoning_effort:$('#cfgCodexEffort')?$('#cfgCodexEffort').value:'',codex_timeout_sec:Number.isNaN(codexTimeout)?0:codexTimeout,codex_exe:($('#cfgCodexExe')?.value||'').trim(),save_result_summary:$('#cfgSaveSummary')?$('#cfgSaveSummary').checked:true,queue};
   if(roots!==undefined)config.roots=roots;
   try{
     const res=await tool('dsh_runtime_config',{action:'save',config});
@@ -244,7 +278,7 @@ BRIDGE = BRIDGE.replace("__PLUGIN_VERSION__", PLUGIN_VERSION)
 def render(card):
     # Share table, metrics and tab behavior. Exclude all standalone HTTP and storage code.
     top, rest = PAGE.split("let secret=", 1)
-    body = rest[rest.index("function summary()"):rest.index("async function load()")]
+    body = rest[rest.index("function summary()"):rest.index("async function sendHistory(")]
     footer = rest[rest.index("function schedule()"):rest.index("load();schedule();")]
     top = top.replace("</style>", "</style>"+STYLE, 1).replace("<main>", LINK+"<main hidden>", 1)
     if card:

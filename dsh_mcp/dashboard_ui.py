@@ -46,12 +46,22 @@ dialog::backdrop{background:#11233a55}dialog h2{font-size:20px;overflow-wrap:any
 .cfgGroup{border:1px solid var(--line);border-radius:10px;padding:14px 16px;margin:14px 0;background:var(--soft)}
 .cfgGroup>summary{cursor:pointer;font-weight:600;font-size:15px;padding:2px 0;outline-offset:4px}.cfgGroup h3{margin-bottom:10px}.cfgRow{gap:18px;margin:8px 0}
 details.cfgGroup[open]>summary{margin-bottom:10px}.policyOff{color:var(--warn-line);font-weight:600}tr.policyBlocked{opacity:.72}
+.codexOn,.codexSafe{background:#e4f3f2;color:#0b6b5f}.codexMissing{background:#fff2df;color:#943416}.codexOff{background:#eef1f5;color:#63748b}
+#cfgCodexStatus code{font-family:Consolas,monospace;font-size:12px;background:var(--soft);border:1px solid var(--line);border-radius:6px;padding:2px 6px;overflow-wrap:anywhere}
+#cfgCodexWarn{color:var(--warn-fg)}
+#cfgCodexModelHint,#cfgCodexModelReason{color:var(--muted)}
 @media(max-width:980px){.graphs{grid-template-columns:1fr}.graphs>div+div{margin-top:52px;border-top:1px solid var(--line);padding-top:20px}.stats{grid-template-columns:1fr 1fr;row-gap:20px}.stats div{padding:0 15px}.tools{margin:0}header{padding-top:12px}nav{order:3;width:100%;margin:0}nav button{padding:12px 16px}.filters input{margin:0;width:100%}strong{font-size:23px}td,th{padding:12px}.graphs>div{padding:0 14px}.bar:nth-child(even) span{display:none}.split{gap:6px}.legend{font-size:11px}}
+#historyBar{background:var(--soft);border-block:1px solid var(--line);gap:10px}
+#historyBar input[type=date]{width:auto}#historyBar button:disabled{opacity:.5;cursor:default}
+#historyBar input[type=checkbox],td input[type=checkbox]{width:16px;height:16px;vertical-align:middle;accent-color:var(--accent);margin-right:8px}
+.danger{color:var(--warn-fg);border-color:var(--warn-line)}#historyMsg{flex-basis:100%;color:var(--muted)}
+#historyList{max-height:32vh;overflow:auto;padding-left:22px}#historyList li{margin-bottom:8px}
+.healthDot{display:inline-block;width:10px;height:10px;border-radius:50%;background:#9aa7b8;vertical-align:middle}.health-healthy{background:#16a34a}.health-cooling{background:#e0a800}.health-failing{background:#dc2626}.health-unknown{background:#9aa7b8}.resultSummary{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--soft);border-radius:6px;padding:8px 10px}
 </style>
 <header><div class="brand"><svg viewBox="0 0 32 32" fill="none" stroke="#61e4cf" stroke-width="3" stroke-linejoin="round"><path d="M3 6h14l11 10-11 10H3l10-10z"/><path stroke="white" d="M3 16h4"/></svg>DSH MCP 控制台</div>
 <nav><button class="on">任务总览</button><button>会话管理</button><button>实时配置</button></nav>
 <div class="verbar push" id="versionBar"><span>正在读取版本…</span><button id="updateBtn" type="button">检查更新</button></div>
-<span class="signal" id="mode">本机只读</span></header>
+<span class="signal" id="mode">本机管理</span></header>
 <main><div class="row"><div><h1>任务总览</h1><div class="sub" id="stamp">正在连接本机数据…</div></div>
 <div class="push tools"><select id="interval" aria-label="刷新间隔"><option value="5">每 5 秒刷新</option><option value="30">每 30 秒刷新</option><option value="0">暂停自动刷新</option></select><button class="primary" id="refresh">↻　刷新</button></div></div>
 <p id="warning" hidden>数据读取失败。请检查本机进程、访问链接和任务权限。</p>
@@ -61,28 +71,53 @@ details.cfgGroup[open]>summary{margin-bottom:10px}.policyOff{color:var(--warn-li
 <div class="graphs"><div><div class="row"><h2>Token 用量</h2><div class="legend push"><span><i style="background:#138a83"></i>非缓存</span><span><i style="background:#9dded8"></i>缓存读取</span></div>
 <select id="range" aria-label="统计区间"><option value="12">近 12 小时</option><option value="24">近 24 小时</option></select></div><div class="bars" id="bars"></div></div>
 <div><h2>任务分布</h2><div class="split" id="donut"></div></div></div></section>
-<section id="records"><div class="row filters"><h2 id="title">任务列表</h2><small id="count"></small><input type="search" id="query" class="push" placeholder="搜索任务或项目" aria-label="搜索任务或项目"><select id="state" aria-label="状态"></select></div>
+<section id="records"><div class="row filters"><h2 id="title">任务列表</h2><small id="count"></small><input type="search" id="query" class="push" placeholder="搜索任务、项目或助手" aria-label="搜索任务或项目"><select id="state" aria-label="状态"></select></div>
+<div class="filters row" id="historyBar" hidden>
+<label><input type="checkbox" id="selectPage">本页全选</label>
+<label>更新早于 <input type="date" id="beforeDate"></label>
+<small id="selectedCount"></small><div class="row push" id="historyActions"></div>
+<span id="historyMsg" role="status"></span></div>
 <div class="table"><table><thead></thead><tbody></tbody></table><div class="blank" hidden></div></div>
 <div class="row filters" id="pager" hidden><button id="prev">上一页</button><span id="pageNo"></span><button id="next">下一页</button></div></section>
-<section id="configPane" hidden><div id="cfgOnboard" hidden><b>首次使用 3 步</b>　① 选择权限模式与 DSH 模式预设（需要多代理协作可勾选 Superagent）→ ② 勾选「自动放行当前打开的项目目录」→ ③ 检查模型权重队列后点「保存并立即生效」。保存成功后本提示自动隐藏。</div>
+<section id="configPane" hidden><div id="cfgOnboard" hidden><b>首次使用 3 步</b>　① 选择权限和工具模式 → ② 核对目录，核实项目后勾选「自动放行当前打开的项目目录」→ ③ 检查模型权重队列后点「保存并立即生效」。保存成功后本提示自动隐藏。</div>
 <div class="filters"><h2>实时运行配置（保存后热重载，反重力下一次派发即生效）</h2><small id="cfgStatus" class="sub">尚未读取配置…</small>
 <div class="cfgGroup"><h3>基础权限与模式</h3><div class="row cfgRow">
 <label>权限模式 <select id="cfgPerm"><option value="read-only">只读 (read-only)</option><option value="workspace-write">工作区可写 (workspace-write)</option><option value="danger-full-access">全权限无审批 (danger-full-access)</option></select></label>
-<label><input type="checkbox" id="cfgSuper"> 开启 Superagent（自动委派子代理 / 多代理协作 + 全权限无审批）</label>
-<label>DSH 模式预设 <select id="cfgPreset"><option value="">跟随 DSH 默认</option></select></label>
+<label><input type="checkbox" id="cfgSuper"> Superagent（仅全权限时允许全权限委派写入，不自动启动其他助手）</label>
+<label>DSH 工具模式 <select id="cfgPreset"><option value="">跟随 DSH 默认</option></select></label>
 <label>会话模式 <select id="cfgSession"><option value="compat">兼容 (compat)</option><option value="strict">严格隔离 (strict)</option></select></label>
 <label>上下文压缩 <select id="cfgCompact"><option value="off">关闭 (off)</option><option value="hint">仅提示 (hint)</option><option value="require">达阈值需摘要 (require)</option><option value="auto">自动摘要 (auto)</option></select></label>
 </div></div>
+<details class="cfgGroup" open><summary>Codex 执行助手设置</summary>
+<div class="row cfgRow" id="cfgCodexStatus">
+<span id="cfgCodexState" class="badge codexMissing">未检测到</span>
+<code id="cfgCodexPath">未检测到 codex.exe</code>
+<small id="cfgCodexSource">来源：missing</small>
+<span class="badge codexSafe">临时只读 · 不读用户配置 · 不转发密钥</span>
+</div>
+<small id="cfgCodexWarn" hidden></small>
+<div class="row cfgRow">
+<label><input type="checkbox" id="cfgCodexEnabled"> 启用 Codex 执行助手</label>
+<label>Codex 模型名 <select id="cfgCodexModel" style="width:230px"></select></label>
+<label id="cfgCodexModelCustomWrap" hidden>自定义模型名 <input type="text" id="cfgCodexModelCustom" maxlength="128" placeholder="留空使用默认" autocomplete="off" spellcheck="false" style="width:210px"></label>
+<small id="cfgCodexModelHint" hidden>未检测到 models_cache.json，可手动输入模型名</small>
+<small id="cfgCodexModelReason" hidden></small>
+<label>Codex 推理档位 <select id="cfgCodexEffort"><option value="">默认</option><option value="low">low</option><option value="medium">medium</option><option value="high">high</option><option value="xhigh">xhigh</option><option value="max">max</option></select></label>
+<label>Codex 超时上限（秒） <input type="number" id="cfgCodexTimeout" min="0" max="1800" step="10" style="width:120px" title="0 = 跟随调用方默认；正数 10–1800"></label>
+<label>codex.exe 路径覆盖 <input type="text" id="cfgCodexExe" maxlength="260" placeholder="留空自动检测或使用 DSH_MCP_CODEX_EXE" autocomplete="off" spellcheck="false" style="width:320px"></label>
+</div>
+<small>固定安全边界：临时只读、不读用户配置（--ignore-user-config）、不转发密钥；仅接受已存在的本地绝对路径且文件名必须为 codex.exe，留空时依次使用 DSH_MCP_CODEX_EXE、PATH 与 %LOCALAPPDATA%\OpenAI\Codex\bin。</small></details>
 <details class="cfgGroup" open><summary>预算与默认路由</summary><div class="row cfgRow">
 <label>默认只读预算 (token) <input type="number" id="cfgReadBudget" min="0" max="10000000" step="1000" style="width:130px" title="0 = 不设桥接固定上限，仍记录实耗" oninput="budgetHint()"></label>
 <label>默认写入预算 (token) <input type="number" id="cfgWriteBudget" min="0" max="10000000" step="1000" style="width:130px" title="0 = 不设桥接固定上限，仍记录实耗" oninput="budgetHint()"></label>
-</div><small id="cfgBudgetHint">0 = 不设桥接固定上限，仍记录实耗；清空输入框将按保守默认值 100000/300000 处理（非新装默认 0/0）；1000–10000000 为显式软上限（按回传用量检查，非账单硬上限）。</small></details>
+</div><small id="cfgBudgetHint">0 = 不设桥接固定上限，仍记录实耗；清空输入框将按保守默认值 100000/300000 处理（非新装默认 0/0）；1000–10000000 为显式软上限（按回传用量检查，非账单硬上限）。</small>
+<div class="row cfgRow"><label><input type="checkbox" id="cfgSaveSummary"> 任务完成后保存脱敏结果摘要（最多 2000 字符，随永久删除一并清除）</label></div></details>
 <details class="cfgGroup"><summary>目录白名单</summary><div class="row cfgRow">
-<label style="display:block"><input type="checkbox" id="cfgFollowCwd"> 自动放行当前打开的项目目录（反重力开哪个项目就放行哪个，免手填 roots）</label></div>
+<label style="display:block"><input type="checkbox" id="cfgFollowCwd"> 自动放行当前打开的项目目录（反重力按会话确认项目，独立入口限桥接启动目录及子目录）</label></div>
 <label id="cfgRootsWrap" style="display:block;margin:6px 0">高级白名单目录（roots，每行一个本地绝对路径，仅在关闭上方自动放行时生效）<textarea id="cfgRoots" rows="3" style="display:block;width:100%;margin-top:6px;font-family:monospace;padding:8px 10px;border-radius:7px;border:1px solid #dae1eb;background:var(--card);color:inherit" placeholder="E:\Projects\MyApp"></textarea></label>
 <small>清空目录后保存会明确报错并保留原目录，不会静默假装已清空。</small></details>
 <details class="cfgGroup" open><summary>模型权重队列</summary><p class="sub">数字越大越优先，同权重按列表顺序，失败自动顺延；不在策略白名单中的模型会被禁用并标注。</p>
-<div class="table"><table><thead><tr><th>启用</th><th>服务商</th><th>模型</th><th>策略允许</th><th>权重 (1–1000，越大越优先)</th><th>推理强度</th></tr></thead><tbody id="cfgQueue"></tbody></table></div></details>
+<div class="table"><table><thead><tr><th>启用</th><th>健康</th><th>服务商</th><th>模型</th><th>策略允许</th><th>权重 (1–1000，越大越优先)</th><th>推理强度</th></tr></thead><tbody id="cfgQueue"></tbody></table></div></details>
 <div class="row" style="margin-top:16px"><button class="primary" id="cfgSave">保存并立即生效</button><button id="cfgReload">↻ 重新读取 DSH 配置</button><small id="cfgMsg"></small></div>
 </div></section>
 <small>每页最多 500 条，进行中的作业优先。KPI 与图表按所选时间窗口统计本页任务，表格搜索与筛选针对本页；* 表示部分用量，— 表示未上报。</small>
@@ -93,7 +128,7 @@ clock=t=>new Date(t*1000).toLocaleTimeString('zh-CN',{hour12:false}),
 date=t=>new Date(t*1000).toLocaleDateString('zh-CN')+' '+clock(t),
 esc=x=>String(x??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'",'&#39;'),
 budgetValue=(id,legacy)=>{const v=parseInt($(id)?.value,10);return Number.isNaN(v)?legacy:(v===0?0:Math.max(1000,Math.min(10000000,v)))},
-labels=new Map(Object.entries({completed:'已完成',running:'运行中',queued:'排队中',failed:'失败',cancelled:'已取消',interrupted:'已中断',cancelling:'取消中',draining:'收尾中',active:'可继续',archived:'已归档'})),
+labels=new Map(Object.entries({completed:'已完成',running:'运行中',queued:'排队中',failed:'失败',cancelled:'已取消',interrupted:'已中断',cancelling:'取消中',draining:'收尾中',active:'可继续',archived:'已归档',trashed:'回收站',purging:'待完成清除'})),
 colors=['#10867c','#416bd1','#cc4a44','#98a7bb'], groups=['已完成','进行中','异常','其他'],
 group=s=>['completed','active'].includes(s)?0:['running','queued','draining','cancelling'].includes(s)?1:['failed','interrupted'].includes(s)?2:3;
 function budgetHint(){
@@ -167,7 +202,7 @@ function summary(){
   ['任务总数（'+scopeLabel+'）',jobs.length,'窗口外不计入'],
   ['进行中（'+scopeLabel+'）',n[1],jobs.filter(r=>r.status==='queued').length+' 个排队中'],
   ['已报 Token（'+scopeLabel+'）',known?total:null,known+' 个任务有用量'],
-  ['可继续会话（本页）',data.tasks.filter(t=>t.status==='active').length,'共 '+data.tasks.length+' 个会话']
+  ['可继续会话（本页）',data.tasks.filter(t=>t.status==='active').length,'共 '+data.tasks.filter(t=>['active','archived'].includes(t.status)).length+' 个会话']
  ].map(([k,v,d])=>'<div><small>'+k+'</small><strong>'+fmt(v)+'</strong><small>'+d+'</small></div>').join('');
  let max=Math.max(1,...bins.map(([a,b])=>a+b));
  $('#bars').innerHTML=bins.map(([a,b],i)=>{
@@ -177,9 +212,75 @@ function summary(){
  let sum=0,stops=n.map((v,i)=>{let start=sum;sum+=100*v/(jobs.length||1);return colors[i]+' '+start+'% '+sum+'%'}).join(',');
  $('#donut').innerHTML='<div class="ring" style="background:'+(jobs.length?'conic-gradient('+stops+')':'#edf1f5')+'"><div class="hole"><strong>'+jobs.length+'</strong><small>窗口内任务</small></div></div><div class="list">'+n.map((v,i)=>'<div><i style="background:'+colors[i]+'"></i>'+groups[i]+'<b>'+v+'</b></div>').join('')+'</div>';
 }
+function providerHealthState(provider,model,cfg){
+ const key=provider+'/'+model, h=(data&&data.health&&data.health[key])||{};
+ const cooling=!!(cfg&&Array.isArray(cfg.cooling_down)&&cfg.cooling_down.includes(key));
+ const raw=String(h.status||'unknown');
+ const status=cooling?'cooling':(['healthy','cooling','failing','unknown'].includes(raw)?raw:'unknown');
+ const ok=Number(h.ok_count)||0, fail=Number(h.fail_count)||0, total=ok+fail;
+ const rate=total?Math.round(100*ok/total)+'%':'—';
+ const avg=h.avg_elapsed_sec!=null?Number(h.avg_elapsed_sec).toFixed(1)+' 秒':'—';
+ const err=h.last_error?String(h.last_error):'';
+ return {status,title:'成功率 '+rate+' · 平均耗时 '+avg+(err?' · 最近错误：'+err:'')};
+}
+function healthDot(provider,model,cfg){
+ const state=providerHealthState(provider,model,cfg);
+ return '<span class="healthDot health-'+state.status+'" title="'+esc(state.title)+'" aria-label="'+state.status+'"></span>';
+}
+const chosen=new Set(), historyLabels={archive:'归档',restore:'恢复使用',trash:'移到回收站',recover:'还原到已归档',purge:'永久删除'};
+let historyBusy=false;
+function historyToolbar(rows){
+ const eligible=rows.filter(r=>r.ref), picked=eligible.filter(r=>chosen.has(r.ref));
+ chosen.clear();picked.forEach(r=>chosen.add(r.ref));
+ const all=$('#selectPage');all.checked=!!picked.length&&picked.length===eligible.length;
+ all.indeterminate=!!picked.length&&!all.checked;all.disabled=!eligible.length||historyBusy;
+ all.onchange=()=>{chosen.clear();if(all.checked)eligible.forEach(r=>chosen.add(r.ref));listing()};
+ $('#selectedCount').textContent='已选 '+picked.length+' / '+eligible.length;
+ const box=$('#historyActions');box.replaceChildren();
+ const actions=$('#state').value==='trashed'?['recover','purge']:['archive','restore','trash'];
+ for(const action of actions){
+  const btn=document.createElement('button');btn.textContent=historyLabels[action];
+  if(['trash','purge'].includes(action))btn.className='danger';
+  btn.disabled=historyBusy||!picked.length||picked.some(r=>!({archive:['active'],restore:['archived'],trash:['active','archived'],recover:['trashed'],purge:['trashed','purging']}[action].includes(r.status)));
+  btn.onclick=()=>confirmHistory(action,picked);box.append(btn)
+ }
+}
+function confirmHistory(action,rows){
+ const purge=action==='purge', title=historyLabels[action];
+ const warning=purge?'无法撤销。将清除所选 MCP 托管日志、关联作业、事件和审批记录。保留原生 DSH 对话和项目文件。':
+ action==='trash'?'将禁止继续和重试。历史作业仍可查看，可从回收站还原。':'请核对所选项目与会话。';
+ const article=$('article');
+ article.innerHTML='<h2>'+title+' · '+rows.length+' 条</h2><p>'+warning+'</p><ol id="historyList">'+rows.map(r=>'<li>'+esc(r.task)+' · '+esc(r.project)+' ('+esc(r.group)+') · '+date(r.at)+' · '+fmt(r.turns)+' 轮</li>').join('')+'</ol>'+
+ (purge?'<label>请输入「永久删除」 <input id="purgePhrase" autocomplete="off"></label>':'')+'<div class="row" style="margin-top:16px"><button id="abortHistory">取消</button><button class="danger" id="submitHistory">确认'+title+'</button></div>';
+ const dialog=$('dialog'),submit=$('#submitHistory'),phrase=$('#purgePhrase');
+ $('#abortHistory').onclick=()=>dialog.close();
+ if(purge){submit.disabled=true;phrase.oninput=()=>submit.disabled=phrase.value!=='永久删除'}
+ submit.onclick=async()=>{
+  if(historyBusy||submit.disabled)return;
+  historyBusy=true;submit.disabled=true;
+  const payload={action,refs:rows.map(r=>r.ref),confirmed:true,phrase:phrase?.value||''};
+  const msg=$('#historyMsg');msg.textContent='正在处理…';
+  dialog.close();historyToolbar(rows);
+  try{
+   const result=await sendHistory(payload);
+   if(!Array.isArray(result.errors))throw Error();
+   const reasons={busy:'正在执行或等待审批',stale:'列表已过期，请重新选择',protected:'受保护记录',unknown_file:'存在未知文件或会话锁',unsafe_path:'路径无法安全核验',unavailable:'文件或数据库被占用，请刷新重试'};
+   msg.textContent='已处理 '+result.changed+' 条'+(purge?'，删除日志 '+fmt(result.deleted_bytes)+' 字节':'')+(result.errors.length?'。未完成 '+result.errors.length+' 条：'+[...new Set(result.errors.map(e=>reasons[e]||'记录异常'))].join('、'):'。')
+  }catch{msg.textContent='未能确认结果，请刷新查看状态后再操作。'}
+  finally{historyBusy=false;chosen.clear();await load()}
+ };
+ dialog.showModal()
+}
 function listing(){
  const sessions=tab===1, q=$('#query').value.trim().toLowerCase(), state=$('#state').value;
- let rows=(sessions?data.tasks:(data.jobs||[])).filter(r=>(!state||r.status===state)&&[r.task,r.project,r.id].join(' ').toLowerCase().includes(q));
+ let rows=sessions?[]:(data.jobs||[]).filter(r=>(!state||r.status===state)&&[r.task,r.project,r.id,r.executor].join(' ').toLowerCase().includes(q));
+ $('#historyBar').hidden=!sessions;
+ if(sessions){
+  const cutoff=$('#beforeDate').value;
+  rows=data.tasks.filter(r=>(state==='trashed'?['trashed','purging'].includes(r.status):['active','archived'].includes(r.status)&&(!state||state===r.status))
+    &&(!cutoff||r.at*1000<new Date(cutoff+'T00:00:00').getTime())&&[r.task,r.project].join(' ').toLowerCase().includes(q));
+  historyToolbar(rows)
+ }
  $('#count').textContent=rows.length+' 条';
  const more=!!data.more?.[sessions?'tasks':'jobs'];
  $('#pager').hidden=!page&&!more;
@@ -188,14 +289,33 @@ function listing(){
  $('thead').innerHTML='<tr>'+(sessions?['任务','项目','状态','轮次','上下文 Token','峰值','更新时间']:['任务','项目','状态','Token','工具调用','耗时','开始时间']).map(k=>'<th>'+k+'</th>').join('')+'</tr>';
  const body=$('tbody');body.replaceChildren();
  for(const r of rows){
-  const tr=body.insertRow(), over=r.status==='completed'&&r.budget_exceeded, c=over?'#b45309':colors[group(r.status)], duration=Math.max(0,(r.end||data.now)-r.at)+' 秒';
+  const tr=body.insertRow(), over=r.status==='completed'&&r.budget_exceeded, c=over?'#b45309':colors[group(r.status)], elapsed=typeof r.elapsed_sec==='number'?r.elapsed_sec:Math.max(0,(r.end||data.now)-r.at), silent=r.status==='running'&&typeof r.silent_sec==='number'?r.silent_sec:null, duration=elapsed+' 秒'+(silent!=null?'（静默 '+silent+' 秒）':'');
   const values=[r.task,r.project,over?'已完成（超预算）':(labels.get(r.status)||'未知'),...(sessions?[fmt(r.turns),fmt(r.context),fmt(r.peak)]:[fmt(r.total)+(r.partial?'*':''),fmt(r.tools),duration]),date(r.at)];
   tr.tabIndex=0;
   values.forEach((v,i)=>{const td=tr.insertCell();if(i===2)td.innerHTML='<span class="badge" style="color:'+c+';background:'+c+'14">'+v+'</span>';else td.textContent=v});
+  if(!sessions){
+   const badge=document.createElement('span');
+   badge.textContent=r.executor==='codex'?'Codex':'DSH';
+   badge.className='badge';badge.style.cssText='margin-right:8px;background:var(--soft);color:var(--fg)';
+   tr.cells[0].prepend(badge)
+  }
+  if(sessions){
+   const check=document.createElement('input');check.type='checkbox';check.disabled=!r.ref||historyBusy;
+   check.setAttribute('aria-label','选择 '+r.task);check.checked=chosen.has(r.ref);
+   if(!r.ref)check.title='外部或未托管会话';
+   check.onclick=e=>e.stopPropagation();check.onkeydown=e=>e.stopPropagation();
+   check.onchange=()=>{if(check.checked)chosen.add(r.ref);else chosen.delete(r.ref);historyToolbar(rows)};
+   tr.cells[0].prepend(check);
+   if(!r.ref)tr.cells[0].title='外部会话或无托管记录，仅供查看'
+  }
   tr.onclick=()=>{
    let pairs=values.map((v,i)=>[$('th:nth-child('+(i+1)+')').textContent,v]).slice(1);
    pairs.push(['项目标识',r.group]);
-   if(!sessions)pairs.push(['作业 ID',r.id],['步骤',fmt(r.steps)],['非缓存 Token',fmt(r.net)],['Token 预算',r.budget===0?'不限':fmt(r.budget)],['上下文 Token',fmt(r.context)]);
+   if(!sessions){
+    if(silent!=null)pairs.push(['静默秒数',r.silent_sec+' 秒']);
+    pairs.push(['执行助手',r.executor==='codex'?'Codex · 临时只读':'DSH'],['作业 ID',r.id],['步骤',fmt(r.steps)],['非缓存 Token',fmt(r.net)],['Token 预算',r.budget===0?'不限':fmt(r.budget)],['上下文 Token',fmt(r.context)]);
+    if(r.result_summary)pairs.push(['结果摘要',r.result_summary]);
+   }
    $('article').innerHTML='<h2>'+esc(r.task)+'</h2>'+pairs.map(([k,v])=>'<p>'+k+'<b>'+esc(v)+'</b></p>').join('');
    if(typeof attachControls==='function')attachControls(r);
    $('dialog').showModal()
@@ -206,14 +326,55 @@ function listing(){
  $('.blank').textContent=q||state?'没有匹配的记录，请调整筛选条件。':'暂无记录。请在同一 DSH 环境和项目下使用开发版 MCP 执行任务。';
 }
 function selectTab(i){
+ chosen.clear();$('#historyMsg').textContent='';$('#beforeDate').value='';
  const reset=tab!==i&&page!==0; tab=i;
  document.querySelectorAll('nav button').forEach((b,j)=>b.classList.toggle('on',j===i));
  $('h1').textContent=['任务总览','会话管理','实时配置'][i]||'任务总览';
  $('#overview').hidden=i!==0;$('#records').hidden=i===2;$('#configPane').hidden=i!==2;
  if(i===2){if(typeof loadConfig==='function')loadConfig();return}
  $('#title').textContent=i===1?'会话列表':'任务列表';$('#query').value='';
- $('#state').innerHTML='<option value="">全部状态</option>'+[...labels].filter(([k])=>['active','archived'].includes(k)===(i===1)).map(([k,v])=>'<option value="'+k+'">'+v+'</option>').join('');
+ $('#state').innerHTML='<option value="">全部状态</option>'+[...labels].filter(([k])=>k!=='purging'&&['active','archived','trashed'].includes(k)===(i===1)).map(([k,v])=>'<option value="'+k+'">'+v+'</option>').join('');
  if(reset){page=0;if(!busy)load()}else if(data)listing()
+}
+let codexModelCatalog=[];
+function codexModelLabel(m){
+ const slug=String(m&&m.slug||'');const name=String(m&&m.display_name||'').trim();
+ return name&&name!==slug?name+' ('+slug+')':slug
+}
+function syncCodexModelUi(){
+ const sel=$('#cfgCodexModel');if(!sel)return;
+ const custom=sel.value==='__custom__';
+ const wrap=$('#cfgCodexModelCustomWrap');if(wrap)wrap.hidden=!custom;
+ const hint=$('#cfgCodexModelHint');if(hint)hint.hidden=codexModelCatalog.length>0;
+ const reason=$('#cfgCodexModelReason');
+ if(reason){
+  const hit=codexModelCatalog.find(m=>m&&m.slug===sel.value);
+  const levels=hit&&Array.isArray(hit.reasoning_levels)?hit.reasoning_levels:[];
+  if(!custom&&sel.value&&levels.length){reason.hidden=false;reason.textContent='该模型支持推理档位：'+levels.join('、')+'（当前档位保持不变）'}
+  else{reason.hidden=true;reason.textContent=''}
+ }
+}
+function renderCodexModelOptions(models,current){
+ const sel=$('#cfgCodexModel');if(!sel)return;
+ codexModelCatalog=Array.isArray(models)?models:[];
+ const cur=typeof current==='string'?current.trim():'';
+ sel.replaceChildren(new Option('默认（跟随 Codex CLI）',''));
+ for(const m of codexModelCatalog){if(!m||typeof m.slug!=='string'||!m.slug)continue;sel.append(new Option(codexModelLabel(m),m.slug))}
+ sel.append(new Option('自定义模型名…','__custom__'));
+ const known=codexModelCatalog.some(m=>m&&m.slug===cur);
+ sel.value=cur&&!known?'__custom__':cur;
+ const ci=$('#cfgCodexModelCustom');if(ci)ci.value=known?'':cur;
+ sel.onchange=syncCodexModelUi;
+ syncCodexModelUi();
+}
+function codexModelValue(){
+ const sel=$('#cfgCodexModel');if(!sel)return '';
+ if(sel.value==='__custom__'){const v=($('#cfgCodexModelCustom')?.value||'').trim();return v==='__custom__'?'':v}
+ return sel.value==='__custom__'?'':sel.value;
+}
+async function sendHistory(payload){
+ const res=await fetch('/history',{method:'POST',headers:{Authorization:'Bearer '+secret,'Content-Type':'application/json'},body:JSON.stringify(payload)});
+ if(!res.ok)throw Error();return res.json()
 }
 async function load(){
  if(busy)return;busy=true;const rbtn=$('#refresh');if(rbtn)rbtn.disabled=true;
@@ -225,7 +386,7 @@ async function load(){
   }
   const next=await res.json();if(next.page!==page){setTimeout(load,0);return}
   data=next;$('#warning').hidden=true;
-  $('#mode').textContent=data.strict?'严格隔离 · 本机只读':'本机只读';
+  $('#mode').textContent=data.strict?'严格隔离 · 本机管理':'本机管理';
   $('#stamp').textContent='上次更新 '+clock(data.now);
   renderVersionBar(data.version_info,data.runtime_status);
   if(data.runtime_status)renderConfigWarning(data.runtime_status.status,data.runtime_status.error,data.runtime_status.warning);
@@ -237,12 +398,12 @@ async function load(){
   if(!data){for(const k of ['#metrics','#bars','#donut','tbody','article','#count']){const el=$(k);if(el)el.replaceChildren()}}
  }finally{busy=false;if(rbtn)rbtn.disabled=false}
 }
-function schedule(){clearInterval(timer);let s=+$('#interval').value;if(s)timer=setInterval(()=>{if(!document.hidden&&!$('dialog').open)load()},s*1000)}
+function schedule(){clearInterval(timer);let s=+$('#interval').value;if(s)timer=setInterval(()=>{if(!document.hidden&&!$('dialog').open&&!historyBusy&&!chosen.size)load()},s*1000)}
 document.querySelectorAll('nav button').forEach((b,i)=>b.onclick=()=>selectTab(i));
-$('#state').onchange=$('#query').oninput=()=>data&&listing();$('#range').onchange=()=>data&&summary();
+$('#beforeDate').onchange=$('#state').onchange=$('#query').oninput=()=>data&&listing();$('#range').onchange=()=>data&&summary();
 function flip(step){
  if(busy||!data)return;
- page+=step;$('.table').scrollTop=0;load()
+ chosen.clear();page+=step;$('.table').scrollTop=0;load()
 }
 $('#prev').onclick=()=>flip(-1);$('#next').onclick=()=>flip(1);
 if($('#cfgSave'))$('#cfgSave').onclick=()=>{if(typeof saveConfig==='function')saveConfig()};
@@ -267,12 +428,33 @@ async function loadConfig(keepMessage){
   const rb=$('#cfgReadBudget');if(rb)rb.value=cfgData.read_token_budget??cfgData.config.read_token_budget??0;
   const wb=$('#cfgWriteBudget');if(wb)wb.value=cfgData.write_token_budget??cfgData.config.write_token_budget??0;
   budgetHint();
-  const ps=$('#cfgPreset');if(ps){ps.replaceChildren();ps.append(new Option('跟随 DSH 默认'+(cfgData.dsh_agent_preset?' ('+cfgData.dsh_agent_preset+')':''),''));for(const p of cfgData.agent_presets||[]){ps.append(new Option(p.label+' ('+p.id+')',p.id))}ps.value=cfgData.config.agent_preset||''}
+  const cs=cfgData.codex_status||{};
+  const cst=$('#cfgCodexState');
+  if(cst){cst.textContent=cs.enabled===false?'已停用':cs.available?'可用':'未检测到';cst.className='badge '+(cs.enabled===false?'codexOff':cs.available?'codexOn':'codexMissing')}
+  const cpath=$('#cfgCodexPath');if(cpath)cpath.textContent=cs.path||'未检测到 codex.exe';
+  const csrc=$('#cfgCodexSource');if(csrc)csrc.textContent='来源：'+(cs.source||'missing');
+  const cwarn=$('#cfgCodexWarn');if(cwarn){cwarn.hidden=!cs.warning;cwarn.textContent=cs.warning||''}
+  const ccfg=cfgData.config||{};
+  const css=$('#cfgSaveSummary');if(css)css.checked=ccfg.save_result_summary!==false;
+  const cen=$('#cfgCodexEnabled');if(cen)cen.checked=ccfg.codex_enabled!==false;
+  renderCodexModelOptions(Array.isArray(cfgData.codex_models)?cfgData.codex_models:[],ccfg.codex_model||'');
+  const ce=$('#cfgCodexEffort');if(ce)ce.value=ccfg.codex_reasoning_effort||'';
+  const ct=$('#cfgCodexTimeout');if(ct)ct.value=ccfg.codex_timeout_sec??0;
+  const cx=$('#cfgCodexExe');if(cx)cx.value=ccfg.codex_exe||'';
+  const ps=$('#cfgPreset');
+  if(ps){
+    const preset=cfgData.config.agent_preset||'';
+    ps.replaceChildren(new Option('默认（PTC）',''),new Option('PTC','ptc'),new Option('原生工具','native'));
+    if(preset&&!['ptc','native'].includes(preset))ps.append(new Option('此桌面模式不可用，请重新选择',preset));
+    ps.value=preset
+  }
   const fc=$('#cfgFollowCwd');if(fc){fc.checked=!!cfgData.follow_host_cwd;const rw=$('#cfgRootsWrap');if(rw)rw.hidden=fc.checked;fc.onchange=()=>{if(rw)rw.hidden=fc.checked}}
   const rt=$('#cfgRoots');if(rt&&Array.isArray(cfgData.policy_roots))rt.value=cfgData.policy_roots.join('\n');
   const top=cfgData.active_primary&&cfgData.active_primary.provider?cfgData.active_primary.provider+'/'+cfgData.active_primary.model:'无可用模型';
   const allowTip=cfgData.policy_providers&&cfgData.policy_providers.length?'策略白名单：'+cfgData.policy_providers.join(', '):'仅默认服务商';
-  $('#cfgStatus').textContent='状态：'+cfgData.status+' · DSH 桌面权限：'+(cfgData.dsh_permission||'未知')+' · 生效权限：'+cfgData.effective_permission+(cfgData.superagent?' (Superagent)':'')+' · 当前主选：'+top+' · '+allowTip;
+  $('#cfgStatus').textContent='状态：'+cfgData.status+' · DSH 桌面权限：'+(cfgData.dsh_permission||'未知')+' · 生效权限：'+cfgData.effective_permission+(cfgData.superagent_active?' (Superagent)':cfgData.superagent?' (Superagent 未生效)':'')+' · 当前主选：'+top+' · '+allowTip+
+    (cfgData.follow_host_cwd?(cfgData.host_binding?' · 当前项目由反重力会话确认':' · 启动目录：'+(cfgData.host_project||'不可用，请改用白名单')):'')+
+    (cfgData.context_compact_tokens?' · 压缩阈值：'+cfgData.context_compact_tokens:'');
   const bad=cfgData.status==='invalid';const cw=$('#cfgWarning');if(cw){cw.hidden=!bad;if(bad)cw.textContent='实时配置校验失败，已回退保守预算 100000/300000（非新装默认 0/0）。原因：'+(cfgData.error||'配置内容无效')+'。处理建议：'+(cfgData.warning||'修正配置文件后重新保存。')}
   renderVersionBar(cfgData.version_info||cfgData.version,cfgData.runtime_status||{status:cfgData.status,budget_mode:cfgData.budget_mode});
   const qmap=new Map((cfgData.config.queue||[]).map(x=>[x.provider+'::'+x.model,x]));
@@ -285,7 +467,7 @@ async function loadConfig(keepMessage){
    if(q.reasoningEffort&&!efforts.includes(q.reasoningEffort))opts.push('<option value="'+esc(q.reasoningEffort)+'" selected>'+esc(q.reasoningEffort)+'</option>');
    const tr=tb.insertRow();
    tr.className=allowed?'':'policyBlocked';
-   tr.innerHTML='<td><input type="checkbox" class="qe" '+((q.enabled&&allowed)?'checked ':'')+(allowed?'':'disabled title="策略白名单已禁用" ')+'></td><td>'+esc(m.provider)+'</td><td>'+esc(m.model)+'</td><td>'+(allowed?'允许':'<span class="policyOff">策略禁用（不在白名单）</span>')+'</td><td><input type="number" class="qw" min="1" max="1000" style="width:90px" value="'+(q.weight||100)+'"></td><td><select class="qr" style="width:120px">'+opts.join('')+'</select></td>';
+   tr.innerHTML='<td><input type="checkbox" class="qe" '+((q.enabled&&allowed)?'checked ':'')+(allowed?'':'disabled title="策略白名单已禁用" ')+'></td><td>'+healthDot(m.provider,m.model,cfgData)+'</td><td>'+esc(m.provider)+'</td><td>'+esc(m.model)+'</td><td>'+(allowed?'允许':'<span class="policyOff">策略禁用（不在白名单）</span>')+'</td><td><input type="number" class="qw" min="1" max="1000" style="width:90px" value="'+(q.weight||100)+'"></td><td><select class="qr" style="width:120px">'+opts.join('')+'</select></td>';
    tr.dataset.provider=m.provider;tr.dataset.model=m.model;tr.dataset.allowed=allowed?'1':'0';
   }
  }catch(e){$('#cfgStatus').textContent='配置读取失败：'+(e&&e.message?e.message:'请检查服务状态');}
@@ -300,7 +482,8 @@ async function saveConfig(){
  const roots=(!followHost&&$('#cfgRoots'))?$('#cfgRoots').value.split(/\r?\n/).map(s=>s.trim()).filter(Boolean):undefined;
  const readBudget=budgetValue('#cfgReadBudget',100000);
  const writeBudget=budgetValue('#cfgWriteBudget',300000);
- const body={permission_mode:$('#cfgPerm').value,superagent:$('#cfgSuper').checked,follow_host_cwd:followHost,agent_preset:$('#cfgPreset')?$('#cfgPreset').value:'',session_mode:$('#cfgSession').value,context_compact_mode:$('#cfgCompact').value,read_token_budget:readBudget,write_token_budget:writeBudget,queue};
+  const codexTimeout=parseInt($('#cfgCodexTimeout')?.value,10);
+  const body={permission_mode:$('#cfgPerm').value,superagent:$('#cfgSuper').checked,follow_host_cwd:followHost,agent_preset:$('#cfgPreset')?$('#cfgPreset').value:'',session_mode:$('#cfgSession').value,context_compact_mode:$('#cfgCompact').value,read_token_budget:readBudget,write_token_budget:writeBudget,codex_enabled:$('#cfgCodexEnabled')?$('#cfgCodexEnabled').checked:true,codex_model:codexModelValue(),codex_reasoning_effort:$('#cfgCodexEffort')?$('#cfgCodexEffort').value:'',codex_timeout_sec:Number.isNaN(codexTimeout)?0:codexTimeout,codex_exe:($('#cfgCodexExe')?.value||'').trim(),save_result_summary:$('#cfgSaveSummary')?$('#cfgSaveSummary').checked:true,queue};
  if(roots!==undefined)body.roots=roots;
  try{
   const res=await fetch('/config',{method:'POST',headers:{Authorization:'Bearer '+secret,'Content-Type':'application/json'},body:JSON.stringify(body)});

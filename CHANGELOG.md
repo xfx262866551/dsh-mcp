@@ -2,6 +2,14 @@
 
 本项目遵循语义化版本预发布编号。所有版本均采用 [MIT 许可证](LICENSE)，版权归属 xfx262866551。
 
+## 2.1.0rc11（公开预览 / Public Preview）— 插件版本 0.10.0 — 2026-12-26
+
+- **权限、目录绑定与配置收敛**：限制跟随目录范围，插件目录启动时改为会话钩子按项目与作用域短时绑定；统一实时权限、会话隔离、压缩模式和工具选择，Superagent 受面板及策略双重约束；插件使用自身版本号。
+- **托管会话回收站与永久清理**：支持单条/批量、按日期选择移入回收站、还原及永久清除 MCP 托管会话与关联历史，保留 DSH 原生对话。
+- **Codex 执行助手与实时设置**：新增独立只读评审执行助手（`executor=codex`）及助手标识；「实时配置」新增 **Codex 执行助手设置**（启用开关、从 `CODEX_HOME/models_cache.json` 只读生成的模型下拉框+自定义兜底、推理档位、超时上限、`codex.exe` 路径覆盖与安全校验），保留 `--ignore-user-config`、`read-only`、`--ephemeral` 与密钥隔离。
+- **一键独立控制台、健康点与摘要留存**：新增 `dsh-mcp dashboard --open`（自动读取插件 `mcp.json` 白名单环境变量并打开浏览器）；模型队列新增通道健康状态点（正常/冷却/失败/无样本）及成功率/平均耗时/最近错误提示；作业列表与详情展示耗时和进行中静默秒数；新增可选开关 `save_result_summary`（默认开启，脱敏截断 ≤2000 字符随作业保存，随回收站永久清除一并删除）。
+- **分发与 CI 修复**：`.github/workflows/windows.yml` 对含 `rc`/`alpha`/`beta` 的 tag 自动标记 GitHub Release 为 `prerelease: true`；`ops/release.py` 打包自动回退隔离构建。
+
 ## 2.1.0rc10（公开预览 / Public Preview）— 插件版本 0.9.0 — 2026-12-26
 
 - **发布白名单补齐**：`ops/release.py` 白名单纳入 `dsh_mcp/acp.py` 与 `tests/test_m16_wiring.py`（共 **99** 个文件 / 28 个模块），修复 `tests.test_m3.Candidate.test_public_tree` 因缺少 `tests/test_m16_wiring.py` 导致的失败。

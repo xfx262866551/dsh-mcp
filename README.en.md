@@ -9,7 +9,7 @@ A Windows-only MCP bridge connecting trusted local MCP clients (such as Antigrav
 
 [中文](README.md) · [Releases](https://github.com/xfx262866551/dsh-mcp/releases) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [License](LICENSE)
 
-> Current version: `2.1.0rc10` (Antigravity plugin `0.9.0`) · License: MIT
+> Current version: `2.1.0rc11` (Antigravity plugin `0.10.0`) · License: MIT
 
 ---
 
@@ -17,10 +17,19 @@ A Windows-only MCP bridge connecting trusted local MCP clients (such as Antigrav
 
 - **Headless on demand**: Connects to MCP clients over stdio and spawns the local DSH headless CLI per task — no resident desktop window required.
 - **Autonomous delegation & scheduling**: The Antigravity plugin adds `dsh_ready`, `dsh_delegate`, and `dsh_follow` with parallel read-only goals, stable `task_id` session reuse, and per-directory conflict queuing.
-- **Live console & weighted model queue**: The embedded Antigravity DSH Console edits permissions, Superagent mode, session/compaction settings, default read/write token budgets, and weighted provider/model failover queues without restarting the bridge.
+- **Live console & weighted model queue**: The embedded Antigravity DSH Console edits permissions, Superagent mode, session/compaction settings, default read/write token budgets, Codex executor settings (toggle, read-only model dropdown from `models_cache.json` with custom fallback, reasoning effort, timeout, and path override), and weighted provider/model failover queues (with health dots, elapsed/silent timers, and automatic cooldown skipping). Run `dsh-mcp dashboard --open` to launch the standalone browser console automatically using saved plugin config, with optional scrubbed result summaries cleared together with permanently purged tasks.
 - **Read-only by default**: Local policy files govern allowed roots, permissions, test suites, and native plugin allowlists. Bridge state lives under `DSH_HOME/mcp-bridge-dev` without modifying native DSH settings.
 - **Advanced engineering workflows**: Opt-in Git worktree isolation, bounded automatic repairs, local cost routing, context compaction, and strict per-task memory isolation.
 - **Diagnostics & safe upgrades**: Built-in `dsh-mcp doctor` checks, in-place plugin `--upgrade`, and `bundle_version.json` mismatch warnings.
+
+## Choose DSH or Codex in Antigravity
+
+Use a full plugin build with dual assistant support. Ask Antigravity to review an authorized file with Codex alone, or implement a change with DSH and then request a separate Codex review. Antigravity selects the assistant and checks the results. Cross-review involves two separately billed requests.
+
+- Pass `executor="codex"` to both `dsh_ready` and `dsh_delegate` to run Codex directly. The default is `"dsh"`. Failures never switch assistants automatically. Both use the same queue, directory conflict checks, `dsh_follow`, and cancellation through `dsh_get_task`. Search the job list by assistant name.
+- Codex is read-only and ephemeral. Only the goal and optional `review_files` are supplied as task context. Select up to 16 authorized relative UTF-8 files within a combined 128 KiB limit including the goal. Contents go to the Codex model. Exclude sensitive material. The CLI runs in an empty temporary directory with shell, plugins, apps, hooks, web search and subagents disabled. No autonomous repository browsing, edits or DSH continuation. The bridge checks `verify_files` locally.
+- Sign into a compatible local Codex CLI. The bridge recognizes `codex.exe` on PATH under `%LOCALAPPDATA%/OpenAI/Codex/bin`. For other installs or an explicit DSH provider allowlist, pin a trusted absolute path in the plugin environment with `DSH_MCP_CODEX_EXE`. Set it to `off` and restart to disable. Readiness checks discovery and policy only. Upgrade older CLIs missing required isolation flags.
+- Codex uses its own login and default model. The read budget is soft, with warnings based on final non-cached usage. Results are available in memory until restart. Job status and usage persist. Session history and trash cover managed DSH sessions only. Use a fresh `request_id` for a new review after files change.
 
 ## Requirements
 
@@ -64,8 +73,8 @@ python -m dsh_mcp doctor --probe --save
 python -m ops.m0_package <plugin-destination>
 ```
 
-1. Copy the generated `0.9.0` plugin directory into your Antigravity plugins folder (or extract `dsh-mcp-antigravity-plugin.zip` from Releases; the plugin uses `python` from the host `PATH`).
-2. Open the sidebar **DSH 控制台 → 实时配置 (Live Config)**, choose the permission mode and preset (enable Superagent for multi-agent work), tick auto-allow for the opened project folder, review the model weight queue and default read/write token budgets, then click save.
+1. Copy the generated `0.10.0` plugin directory into your Antigravity plugins folder (or extract `dsh-mcp-antigravity-plugin.zip` from Releases; the plugin uses `python` from the host `PATH`).
+2. Open **DSH 控制台 → 实时配置 (Live Config)**. Check effective permissions, tools, directories, model weights and budgets before saving.
 3. Start a new chat and describe your goal: tiny questions or 1–2 line edits run directly, while multi-file reading/edits, debugging, refactoring, tests, and builds default to `dsh_ready` followed by `dsh_delegate`.
 
 ### Standalone MCP client
@@ -108,8 +117,8 @@ Plugin mode is enabled by `DSH_MCP_PLUGIN_MODE=1`; the delegation tools are addi
 
 | Tool | Main parameters | Purpose |
 | --- | --- | --- |
-| `dsh_ready` | `cwd`, `scope_id` | Discover local DSH capabilities, limits and plugin readiness before delegating; no model call |
-| `dsh_delegate` | `goal`, `cwd`, `scope_id`, `parallel_goals`, `continue_from`, `request_id`, `write`, `verify_files`, `token_budget`, `strategy`, `max_repairs`, `wait_seconds` (default 5) | Delegate goals with up to two concurrent read-only goals and identical-request reuse |
+| `dsh_ready` | `cwd`, `scope_id`, `executor` | Check the selected assistant without calling a model |
+| `dsh_delegate` | `goal`, `executor`, `review_files`, `cwd`, `scope_id`, `parallel_goals`, `continue_from`, `request_id`, `write`, `verify_files`, `token_budget`, `strategy`, `max_repairs`, `wait_seconds` (default 5) | Delegate goals with up to two concurrent read-only goals and identical-request reuse |
 | `dsh_follow` | `run_id`, `scope_id`, `wait_seconds` (default 10, max 120), `after_seq` (default 0) | Wait for a run to converge; pass `after_seq` for incremental events, `next_seq` and `has_more` |
 | `dsh_list_pending_interactions` | `cwd`, `scope_id`, `job_id` | List pending approvals/questions in the current scope |
 | `dsh_respond_interaction` | `cwd`, `scope_id`, `job_id`, `interaction_id`, `decision`, `answer` | Answer an approval/question bound to scope, directory and job |
@@ -124,7 +133,7 @@ Available only inside MCP Apps host consoles (`visibility=["app"]`); hidden from
 | Tool | Main parameters | Purpose |
 | --- | --- | --- |
 | `dsh_view` | `code`, `page` | Read an ephemeral scoped view or local compatibility records |
-| `dsh_control` | `code`, `job_id`, `action`, `instructions`, `confirmed` | Apply a confirmed job action inside a scoped view |
+| `dsh_control` | `code`, `job_id`, `action`, `instructions`, `confirmed` | Apply confirmed job actions and manage dashboard session history |
 | `dsh_runtime_config` | `action` (`get`/`save`/`check_update`), `config` | Read/save live config or trigger the update check |
 
 When the host does not support MCP Apps, all five panel tools (`dsh_panel`, `dsh_progress`, `dsh_view`, `dsh_control`, `dsh_runtime_config`) are hidden from `tools/list`; callers should fall back to `dsh_jobs` and `dsh_get_task`.
@@ -168,6 +177,9 @@ The default policy allows **read-only** access to the launch directory and defau
 
 - Managed from the embedded Antigravity console and stored in `DSH_HOME/mcp-runtime-config.json` without touching native DSH config. Changes reload live.
 - Controls permission mode, Superagent, session/compaction modes, reasoning effort, default read/write token budgets, provider/model weight queue (prefers highest-weight healthy models with cooldown failover), and `follow_host_cwd`.
+- The lower of the operator and live permission limits applies. Superagent can request full access for delegated writes only when both allow it. It does not start extra assistants. Strict isolation and mandatory handoffs remain enforced. Compaction uses 64000 tokens when enabled without a policy threshold.
+- Automatic access in Antigravity requires a project and chat binding from the host hook. A digest marker lasts 12 hours and refreshes on a new prompt. Use explicit roots if the hook is unavailable. Standalone mode follows the launch directory and its descendants. Directory checks govern task selection. A full-access executor may still access files outside the workspace.
+- Headless execution supports PTC or native tools. If a legacy desktop preset reports `unsupported_preset`, select a supported tool mode in the console.
 - A fresh install defaults to `0/0` read/write budgets (autonomous, no bridge-imposed cap); a corrupt or invalid config falls back conservatively to `100000/300000` and shows a warning banner.
 - Completed runs that slightly exceed a soft token budget return `completed` with `budget_exceeded: true`; in-flight budget overruns stop immediately.
 
@@ -258,6 +270,16 @@ python -m dsh_mcp dashboard
 Opens a browser view of local jobs, sessions, and usage. Pass `--task-id` in strict mode and `--scope-id` for scoped runs. Stop with `Ctrl+C`.
 
 </details>
+
+## Manage session history
+
+Stop older processes, back up the environment's `tasks.sqlite`, `jobs.sqlite` and `sessions` folder, then restart all bridge and dashboard processes. Older clients may reactivate trashed sessions.
+
+1. In **会话管理** (Sessions), filter by project, status or last update before local midnight. Select individual managed sessions or all matches on this page.
+2. Choose **移到回收站** (Move to trash). Jobs remain readable but the session cannot resume. Filter by **回收站** (Trash) to recover into the archive, then restore for reuse.
+3. For permanent removal type **永久删除**. This removes managed logs, bindings, context and identifiable jobs, events and interactions. Replay prevention retains identifier digests. The byte count covers deleted logs only. Recovery requires your own backup.
+
+External and native DSH sessions are excluded. Shared run summaries and old events without reliable job ownership remain. Active work, outstanding approvals, worktrees and unsafe files may block removal. Each item commits separately. Refresh before retrying incomplete removals from Trash. Finish pending deletions and restore trashed items before downgrading. This does not securely erase disk sectors.
 
 ## FAQ & Troubleshooting
 

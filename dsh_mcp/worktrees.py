@@ -94,7 +94,7 @@ def validate(policy, row):
     repo = Path(row["cwd"])
     tree = row["worktree"]
     path = destination(policy,tree)
-    if (not policy.contains(repo) or not valid(repo/".git",True) or root_of(repo)!=repo/".git"
+    if (not policy.contains(repo, row.get("scope_id", "")) or not valid(repo/".git",True) or root_of(repo)!=repo/".git"
             or not valid(path/".git") or root_of(path)!=repo/".git"
             or git(path,"symbolic-ref","-q","HEAD",check=False)!=1):
         raise TreeError("Worktree identity changed. Inspect it locally.")
@@ -110,7 +110,7 @@ def prepare(store,policy,row):
     repo = Path(row["cwd"])
     if not tree["base"]:
         path = destination(policy,tree)
-        if (not policy.contains(repo) or not valid(repo/".git",True) or root_of(repo)!=repo/".git"
+        if (not policy.contains(repo, row.get("scope_id", "")) or not valid(repo/".git",True) or root_of(repo)!=repo/".git"
                 or path.exists()):
             raise TreeError("Invalid repository root or occupied worktree path.")
         tree["base"] = head(repo)

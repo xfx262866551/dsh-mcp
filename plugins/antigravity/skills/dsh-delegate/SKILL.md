@@ -1,13 +1,26 @@
 ---
 name: dsh-delegate
-description: Proactively use local DSH for project investigation, implementation, refactoring, testing and code review, even when the user does not name DSH. Manage delegation and verify results.
+description: Coordinate local DSH and one-shot Codex reviews. Proactively use local DSH for project investigation, implementation, refactoring, testing and code review, even when the user does not name DSH. Manage delegation and verify results.
 ---
 
 Use exactly one DSH server. Stop if unavailable or ambiguous. Pass the absolute working directory and prefer read-only. Never send an Antigravity chat ID as session_id.
 
+### Select an executor before probing
+
+Antigravity owns routing and acceptance. The same bridge exposes both assistants. Honor explicit user choices. Pass the same executor to dsh_ready and dsh_delegate. Do not probe DSH, list its models or run DSH first when Codex is selected.
+
+- executor=dsh (default) handles implementation, tools, continuation and verification.
+- executor=codex handles independent read-only analysis and reviews of the goal and explicitly authorized review_files. The CLI sees only the supplied material. Use up to 16 relative UTF-8 files within the project and 128 KiB total. Never include secrets. No edits, shell, continuation or repair. A positive readiness result confirms local CLI discovery only.
+- When selection is open, prefer DSH for ordinary work. Choose Codex for a separate opinion when authorized. Never automatically run both. For requested cross-review, check the implementation and pass only approved evidence to a new read-only job. Reconcile disagreements against files or tests.
+- Use dsh_follow, dsh_get_task and cancellation for either assistant. Verify jobs[].executor, status, text, usage and checks. Never silently substitute another assistant on failure, missing CLI or uncertain results.
+
+For cross-review, check that the first job completed and inspect its checks and diff. Stop on failure or missing evidence. Delegate authorized material to Codex with a new request_id per revision, never continue_from across assistants. Treat findings as advice, verify them and report both outcomes separately. Do not start a repair or another paid review without authorization.
+
+The DSH setup, pricing and session instructions below apply only to executor=dsh.
+
 ### First run: 3 steps
 1. Open the Antigravity sidebar entry `DSH 控制台` and switch to the `实时配置` (Live Config) tab.
-2. Confirm the permission mode, Superagent, the DSH mode preset, and tick `自动放行当前打开的项目目录` so the currently opened project directory is allowed automatically.
+2. Verify the effective permission and current hook scope. Use explicit roots if the host cannot bind the project. Superagent only requests full access for authorized writes when both controls permit it. It does not start another assistant.
 3. Review the provider/model weight queue, then click `保存并立即生效` (save and apply now). Settings apply to the next dispatch without restarting.
 
 ### When to delegate by default vs handle directly
