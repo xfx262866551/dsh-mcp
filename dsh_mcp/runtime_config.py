@@ -32,6 +32,8 @@ ALLOWED_KEYS = frozenset({
     "read_token_budget",
     "write_token_budget",
     "codex_enabled",
+    "codex_permission_mode",
+    "codex_allow_network_env",
     "codex_model",
     "codex_reasoning_effort",
     "codex_timeout_sec",
@@ -147,6 +149,8 @@ def defaults(rules, autonomous: bool = False) -> dict:
         "read_token_budget": read_budget,
         "write_token_budget": write_budget,
         "codex_enabled": True,
+        "codex_permission_mode": "read-only",
+        "codex_allow_network_env": False,
         "codex_model": "",
         "codex_reasoning_effort": "",
         "codex_timeout_sec": 0,
@@ -172,6 +176,8 @@ def validate(raw, rules=None) -> dict:
         "read_token_budget": DEFAULT_READ_TOKEN_BUDGET,
         "write_token_budget": DEFAULT_WRITE_TOKEN_BUDGET,
         "codex_enabled": True,
+        "codex_permission_mode": "read-only",
+        "codex_allow_network_env": False,
         "codex_model": "",
         "codex_reasoning_effort": "",
         "codex_timeout_sec": 0,
@@ -200,6 +206,12 @@ def validate(raw, rules=None) -> dict:
     codex_enabled = raw.get("codex_enabled", base["codex_enabled"])
     if type(codex_enabled) is not bool:
         raise ValueError("codex_enabled must be a boolean")
+    codex_perm = raw.get("codex_permission_mode", base["codex_permission_mode"])
+    if not isinstance(codex_perm, str) or codex_perm not in policy.MODES:
+        raise ValueError("Invalid codex_permission_mode")
+    codex_net_env = raw.get("codex_allow_network_env", base["codex_allow_network_env"])
+    if type(codex_net_env) is not bool:
+        raise ValueError("codex_allow_network_env must be a boolean")
     codex_model = raw.get("codex_model", base["codex_model"])
     if not codex_model_valid(codex_model):
         raise ValueError(
@@ -278,6 +290,8 @@ def validate(raw, rules=None) -> dict:
         "read_token_budget": read_budget,
         "write_token_budget": write_budget,
         "codex_enabled": codex_enabled,
+        "codex_permission_mode": codex_perm,
+        "codex_allow_network_env": codex_net_env,
         "codex_model": codex_model,
         "codex_reasoning_effort": codex_effort,
         "codex_timeout_sec": codex_timeout,

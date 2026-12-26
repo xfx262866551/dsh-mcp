@@ -68,11 +68,17 @@ def ready(b, cwd, tag, executor="dsh"):
         if not codex_worker.permitted(b.POLICY, configured):
             return fail("codex_requires_local_opt_in", executor="codex")
         codex_status = codex_worker.status(config, b.POLICY)
-        return dict(ok=True, executor="codex", effective_permission="read-only",
-                    ephemeral=True, login_verified=False, max_parallel=b._LIMIT,
+        eff_perm = codex_status.get("effective_permission", "read-only")
+        return dict(ok=True, executor="codex", effective_permission=eff_perm,
+                    ephemeral=eff_perm == "read-only", login_verified=False, max_parallel=b._LIMIT,
                     read_token_budget=config.get("read_token_budget", 0),
-                    evidence="goal and review_files only", max_input_bytes=codex_worker.MAX_INPUT,
+                    write_token_budget=config.get("write_token_budget", 0),
+                    can_write=eff_perm != "read-only",
+                    evidence="cwd" if eff_perm != "read-only" else "goal and review_files only",
+                    max_input_bytes=codex_worker.MAX_INPUT,
                     codex_enabled=True,
+                    codex_permission_mode=codex_status.get("permission_mode", "read-only"),
+                    codex_allow_network_env=bool(codex_status.get("allow_network_env", False)),
                     codex_model=str(config.get("codex_model") or ""),
                     codex_reasoning_effort=str(config.get("codex_reasoning_effort") or ""),
                     codex_timeout_sec=config.get("codex_timeout_sec", 0),
@@ -321,15 +327,18 @@ def submit(b, cwd, tag, goal, parallel, previous, request_id, write, files, budg
         return fail("invalid_executor")
     codex = executor == "codex"
     review_files = review_files or []
-    if codex and (write or previous or repairs or mode == "economy"):
-        return fail("codex_read_only_ephemeral", executor=executor)
     if (review_files and not codex) or len(review_files) > 16:
         return fail("invalid_review_files")
     folder = project(b,cwd,tag,require_dsh=not codex)
     rt_cfg, _rt_status = runtime_config.load(b.DSH_HOME, b.POLICY)
+    codex_eff = codex_worker.effective_permission(rt_cfg, b.POLICY) if codex else "read-only"
     if codex:
         if not codex_worker.enabled(rt_cfg):
             return fail("codex_disabled", executor=executor)
+        if write and codex_eff == "read-only":
+            return fail("codex_read_only_ephemeral", executor=executor)
+        if (repairs or mode == "economy") or (previous and codex_eff == "read-only"):
+            return fail("codex_read_only_ephemeral", executor=executor)
         configured = str(rt_cfg.get("codex_exe") or "")
         exe = codex_worker.executable(configured) if configured else codex_worker.executable()
         if not exe:
@@ -370,7 +379,7 @@ def submit(b, cwd, tag, goal, parallel, previous, request_id, write, files, budg
     if previous:
         with b._journal() as db:
             prior = b._read(db,previous)
-        if (not prior or prior.get("executor","dsh")!="dsh" or prior.get("scope_id")!=tag or prior["cwd"]!=folder
+        if (not prior or prior.get("executor","dsh")!=executor or prior.get("scope_id")!=tag or prior["cwd"]!=folder
                 or not b.POLICY.accepts_row(prior) or not prior.get("delegation")
                 or not prior.get("session_id") or prior["status"]!="completed"):
             return fail("select_completed_delegation")
@@ -379,10 +388,13 @@ def submit(b, cwd, tag, goal, parallel, previous, request_id, write, files, budg
                                    and bool(pricing.load(b.DSH_HOME).prices))
     # Authorize at most one same-provider retry for independent reads. The
     # executor still decides whether a failure is transient and resumable.
-    ceiling = runtime_config.effective_permission(rt_cfg, b.POLICY)
+    ceiling = codex_eff if codex else runtime_config.effective_permission(rt_cfg, b.POLICY)
     if write and ceiling == "read-only":
         return fail("policy_denied", executor=executor)
-    write_perm = "danger-full-access" if rt_cfg.get("superagent") and ceiling == "danger-full-access" else "workspace-write"
+    if codex:
+        write_perm = codex_eff if write else "read-only"
+    else:
+        write_perm = "danger-full-access" if rt_cfg.get("superagent") and ceiling == "danger-full-access" else "workspace-write"
     retry_read = not codex and not write and not previous
     accepted = []
     for i, instruction in enumerate(goals):

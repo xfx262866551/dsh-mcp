@@ -187,6 +187,9 @@ function renderConfigRows(cfgData){
   const ccfg=cfgData.config||{};
   const css=$('#cfgSaveSummary');if(css)css.checked=ccfg.save_result_summary!==false;
   const cen=$('#cfgCodexEnabled');if(cen)cen.checked=ccfg.codex_enabled!==false;
+  const cperm=$('#cfgCodexPerm');if(cperm)cperm.value=ccfg.codex_permission_mode||'read-only';
+  const cnet=$('#cfgCodexNetEnv');if(cnet)cnet.checked=ccfg.codex_allow_network_env===true;
+  const cmode=$('#cfgCodexModeBadge');if(cmode)cmode.textContent=cs.effective_permission&&cs.effective_permission!=='read-only'?'当前模式：'+cs.effective_permission:'临时只读 · 不读用户配置 · 不转发密钥';
   renderCodexModelOptions(Array.isArray(cfgData.codex_models)?cfgData.codex_models:[],ccfg.codex_model||'');
   syncCodexEffortUi(ccfg.codex_reasoning_effort||'');
   const ct=$('#cfgCodexTimeout');if(ct)ct.value=ccfg.codex_timeout_sec??0;
@@ -241,7 +244,7 @@ async function saveConfig(){
   const readBudget=budgetValue('#cfgReadBudget',100000);
   const writeBudget=budgetValue('#cfgWriteBudget',300000);
   const codexTimeout=parseInt($('#cfgCodexTimeout')?.value,10);
-  const config={permission_mode:$('#cfgPerm').value,superagent:$('#cfgSuper').checked,follow_host_cwd:followHost,agent_preset:$('#cfgPreset')?$('#cfgPreset').value:'',session_mode:$('#cfgSession').value,context_compact_mode:$('#cfgCompact').value,read_token_budget:readBudget,write_token_budget:writeBudget,codex_enabled:$('#cfgCodexEnabled')?$('#cfgCodexEnabled').checked:true,codex_model:codexModelValue(),codex_reasoning_effort:$('#cfgCodexEffort')?$('#cfgCodexEffort').value:'',codex_timeout_sec:Number.isNaN(codexTimeout)?0:codexTimeout,codex_exe:($('#cfgCodexExe')?.value||'').trim(),save_result_summary:$('#cfgSaveSummary')?$('#cfgSaveSummary').checked:true,queue};
+  const config={permission_mode:$('#cfgPerm').value,superagent:$('#cfgSuper').checked,follow_host_cwd:followHost,agent_preset:$('#cfgPreset')?$('#cfgPreset').value:'',session_mode:$('#cfgSession').value,context_compact_mode:$('#cfgCompact').value,read_token_budget:readBudget,write_token_budget:writeBudget,codex_enabled:$('#cfgCodexEnabled')?$('#cfgCodexEnabled').checked:true,codex_permission_mode:$('#cfgCodexPerm')?$('#cfgCodexPerm').value:'read-only',codex_allow_network_env:$('#cfgCodexNetEnv')?$('#cfgCodexNetEnv').checked:false,codex_model:codexModelValue(),codex_reasoning_effort:$('#cfgCodexEffort')?$('#cfgCodexEffort').value:'',codex_timeout_sec:Number.isNaN(codexTimeout)?0:codexTimeout,codex_exe:($('#cfgCodexExe')?.value||'').trim(),save_result_summary:$('#cfgSaveSummary')?$('#cfgSaveSummary').checked:true,queue};
   if(roots!==undefined)config.roots=roots;
   try{
     const res=await tool('dsh_runtime_config',{action:'save',config});

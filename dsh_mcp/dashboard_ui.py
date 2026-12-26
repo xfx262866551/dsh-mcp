@@ -95,11 +95,13 @@ __PROBE_CSS__
 <span id="cfgCodexState" class="badge codexMissing">未检测到</span>
 <code id="cfgCodexPath">未检测到 codex.exe</code>
 <small id="cfgCodexSource">来源：missing</small>
-<span class="badge codexSafe">临时只读 · 不读用户配置 · 不转发密钥</span>
+<span id="cfgCodexModeBadge" class="badge codexSafe">临时只读 · 不读用户配置 · 不转发密钥</span>
 </div>
 <small id="cfgCodexWarn" hidden></small>
 <div class="row cfgRow">
 <label><input type="checkbox" id="cfgCodexEnabled"> 启用 Codex 执行助手</label>
+<label>Codex 权限模式 <select id="cfgCodexPerm"><option value="read-only">只读 (read-only)</option><option value="workspace-write">工作区可写 (workspace-write)</option><option value="danger-full-access">全权限无审批 (danger-full-access)</option></select></label>
+<label><input type="checkbox" id="cfgCodexNetEnv"> 允许完全权限下继承本机 git/gh 环境（可推送/发 tag）</label>
 <label>Codex 模型名 <select id="cfgCodexModel" style="width:230px"></select></label>
 <label id="cfgCodexModelCustomWrap" hidden>自定义模型名 <input type="text" id="cfgCodexModelCustom" maxlength="128" placeholder="留空使用默认" autocomplete="off" spellcheck="false" style="width:210px"></label>
 <small id="cfgCodexModelHint" hidden>未检测到 models_cache.json，可手动输入模型名</small>
@@ -108,7 +110,7 @@ __PROBE_CSS__
 <label>Codex 超时上限（秒） <input type="number" id="cfgCodexTimeout" min="0" max="1800" step="10" style="width:120px" title="0 = 跟随调用方默认；正数 10–1800"></label>
 <label>codex.exe 路径覆盖 <input type="text" id="cfgCodexExe" maxlength="260" placeholder="留空自动检测或使用 DSH_MCP_CODEX_EXE" autocomplete="off" spellcheck="false" style="width:320px"></label>
 </div>
-<small>DSH_MCP_CODEX_EXE=off 会强制停用 Codex，面板无法覆盖。固定安全边界：临时只读、不读用户配置（--ignore-user-config）、不转发密钥；仅接受已存在的本地绝对路径且文件名必须为 codex.exe，留空时依次使用 DSH_MCP_CODEX_EXE、PATH 与 %LOCALAPPDATA%\OpenAI\Codex\bin。</small></details>
+<small>DSH_MCP_CODEX_EXE=off 会强制停用 Codex，面板无法覆盖。Codex 默认 read-only（临时只读、不读用户配置、不转发密钥）；实际权限受 codex_permission_mode 与 policy.json 的 max_permission 上限共同约束，仅在全权限并勾选环境项时才继承本机 git/gh 环境。仅接受已存在的本地绝对路径且文件名必须为 codex.exe，留空时依次使用 DSH_MCP_CODEX_EXE、PATH 与 %LOCALAPPDATA%\OpenAI\Codex\bin。</small></details>
 <details class="cfgGroup" open><summary>预算与默认路由</summary><div class="row cfgRow">
 <label>默认只读预算 (token) <input type="number" id="cfgReadBudget" min="0" max="10000000" step="1000" style="width:130px" title="0 = 不设桥接固定上限，仍记录实耗" oninput="budgetHint()"></label>
 <label>默认写入预算 (token) <input type="number" id="cfgWriteBudget" min="0" max="10000000" step="1000" style="width:130px" title="0 = 不设桥接固定上限，仍记录实耗" oninput="budgetHint()"></label>
@@ -469,6 +471,9 @@ async function loadConfig(keepMessage){
   const ccfg=cfgData.config||{};
   const css=$('#cfgSaveSummary');if(css)css.checked=ccfg.save_result_summary!==false;
   const cen=$('#cfgCodexEnabled');if(cen)cen.checked=ccfg.codex_enabled!==false;
+  const cperm=$('#cfgCodexPerm');if(cperm)cperm.value=ccfg.codex_permission_mode||'read-only';
+  const cnet=$('#cfgCodexNetEnv');if(cnet)cnet.checked=ccfg.codex_allow_network_env===true;
+  const cmode=$('#cfgCodexModeBadge');if(cmode)cmode.textContent=cs.effective_permission&&cs.effective_permission!=='read-only'?'当前模式：'+cs.effective_permission+(cs.allow_network_env?' · 继承本机 git/gh 环境':' · 不转发密钥'):'临时只读 · 不读用户配置 · 不转发密钥';
   renderCodexModelOptions(Array.isArray(cfgData.codex_models)?cfgData.codex_models:[],ccfg.codex_model||'');
   syncCodexEffortUi(ccfg.codex_reasoning_effort||'');
   const ct=$('#cfgCodexTimeout');if(ct)ct.value=ccfg.codex_timeout_sec??0;
@@ -512,7 +517,7 @@ async function saveConfig(){
  const readBudget=budgetValue('#cfgReadBudget',100000);
  const writeBudget=budgetValue('#cfgWriteBudget',300000);
   const codexTimeout=parseInt($('#cfgCodexTimeout')?.value,10);
-  const body={permission_mode:$('#cfgPerm').value,superagent:$('#cfgSuper').checked,follow_host_cwd:followHost,agent_preset:$('#cfgPreset')?$('#cfgPreset').value:'',session_mode:$('#cfgSession').value,context_compact_mode:$('#cfgCompact').value,read_token_budget:readBudget,write_token_budget:writeBudget,codex_enabled:$('#cfgCodexEnabled')?$('#cfgCodexEnabled').checked:true,codex_model:codexModelValue(),codex_reasoning_effort:$('#cfgCodexEffort')?$('#cfgCodexEffort').value:'',codex_timeout_sec:Number.isNaN(codexTimeout)?0:codexTimeout,codex_exe:($('#cfgCodexExe')?.value||'').trim(),save_result_summary:$('#cfgSaveSummary')?$('#cfgSaveSummary').checked:true,queue};
+  const body={permission_mode:$('#cfgPerm').value,superagent:$('#cfgSuper').checked,follow_host_cwd:followHost,agent_preset:$('#cfgPreset')?$('#cfgPreset').value:'',session_mode:$('#cfgSession').value,context_compact_mode:$('#cfgCompact').value,read_token_budget:readBudget,write_token_budget:writeBudget,codex_enabled:$('#cfgCodexEnabled')?$('#cfgCodexEnabled').checked:true,codex_permission_mode:$('#cfgCodexPerm')?$('#cfgCodexPerm').value:'read-only',codex_allow_network_env:$('#cfgCodexNetEnv')?$('#cfgCodexNetEnv').checked:false,codex_model:codexModelValue(),codex_reasoning_effort:$('#cfgCodexEffort')?$('#cfgCodexEffort').value:'',codex_timeout_sec:Number.isNaN(codexTimeout)?0:codexTimeout,codex_exe:($('#cfgCodexExe')?.value||'').trim(),save_result_summary:$('#cfgSaveSummary')?$('#cfgSaveSummary').checked:true,queue};
  if(roots!==undefined)body.roots=roots;
  try{
   const res=await fetch('/config',{method:'POST',headers:{Authorization:'Bearer '+secret,'Content-Type':'application/json'},body:JSON.stringify(body)});

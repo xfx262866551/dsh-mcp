@@ -410,8 +410,8 @@ class UiBudgetTests(unittest.TestCase):
         for html in (page, panel, card):
             self.assertIn('id="cfgWarning"', html)
             self.assertIn("cfgData.status==='invalid'", html)
-        self.assertIn("version:'0.10.1'", panel)
-        self.assertNotIn("'0.10.1'", panel_source)
+        self.assertIn("version:'0.11.0'", panel)
+        self.assertNotIn("'0.11.0'", panel_source)
 
     def test_dashboard_projection_exposes_budget_exceeded(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()

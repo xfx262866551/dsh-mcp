@@ -160,6 +160,9 @@ def status(config=None, rules=None):
     configured = cfg.get("codex_exe") if isinstance(cfg.get("codex_exe"), str) else ""
     path, source = resolve_executable(configured)
     timeout = cfg.get("codex_timeout_sec", 0)
+    eff_perm = effective_permission(cfg, rules)
+    allow_net = bool(cfg.get("codex_allow_network_env", False)) and eff_perm == "danger-full-access"
+    mode = MODE if eff_perm == "read-only" else eff_perm
     info = {
         "enabled": active,
         "available": active and path is not None,
@@ -167,7 +170,10 @@ def status(config=None, rules=None):
         "model": str(cfg.get("codex_model") or ""),
         "reasoning_effort": str(cfg.get("codex_reasoning_effort") or ""),
         "timeout_sec": timeout if type(timeout) is int else 0,
-        "mode": MODE,
+        "permission_mode": str(cfg.get("codex_permission_mode") or "read-only"),
+        "effective_permission": eff_perm,
+        "allow_network_env": allow_net,
+        "mode": mode,
     }
     if path is not None:
         info["path"] = str(path)
@@ -208,19 +214,55 @@ def model_options(model="", reasoning_effort=""):
     return options
 
 
-def command(exe, folder, model="", reasoning_effort=""):
-    args = [str(exe), "-a", "never", "exec", "--json", "--ephemeral", "--ignore-user-config",
-            "--no-subagents", "--no-read-memories", "--web-search", "disabled",
-            "--sandbox", "read-only", "--skip-git-repo-check", "--cd", str(folder),
-            "--disable", "plugins", "--disable", "apps", "--disable", "hooks",
-            "--disable", "multi_agent_v2", "--disable", "skill_mcp_dependency_install",
-            "--disable", "shell_tool"]
+def effective_permission(config=None, rules=None):
+    """Clamp codex_permission_mode to policy.maximum (defaults to read-only)."""
+    cfg = config if isinstance(config, dict) else {}
+    wanted = cfg.get("codex_permission_mode", "read-only")
+    if wanted not in policy.MODES:
+        wanted = "read-only"
+    if rules is None or not getattr(rules, "maximum", None) in policy.MODES:
+        return wanted
+    return min(wanted, rules.maximum, key=policy.MODES.index)
+
+
+def command(exe, folder, model="", reasoning_effort="", *, permission_mode="read-only",
+            session_id="", full_access=False):
+    if permission_mode not in policy.MODES:
+        permission_mode = "read-only"
+    sid = session_id.strip() if isinstance(session_id, str) else ""
+    if sid.startswith("-"):
+        raise ValueError("Invalid session_id")
+    if permission_mode == "read-only" and not sid and not full_access:
+        args = [str(exe), "-a", "never", "exec", "--json", "--ephemeral", "--ignore-user-config",
+                "--no-subagents", "--no-read-memories", "--web-search", "disabled",
+                "--sandbox", "read-only", "--skip-git-repo-check", "--cd", str(folder),
+                "--disable", "plugins", "--disable", "apps", "--disable", "hooks",
+                "--disable", "multi_agent_v2", "--disable", "skill_mcp_dependency_install",
+                "--disable", "shell_tool"]
+    elif sid:
+        args = [str(exe), "-a", "never", "exec", "resume", sid, "--json",
+                "--skip-git-repo-check"]
+        if permission_mode != "danger-full-access":
+            args += ["--sandbox", permission_mode]
+        else:
+            args += ["--dangerously-bypass-approvals-and-sandbox"]
+    else:
+        args = [str(exe), "-a", "never", "exec", "--json",
+                "--skip-git-repo-check", "--cd", str(folder)]
+        if permission_mode == "danger-full-access":
+            args += ["--dangerously-bypass-approvals-and-sandbox"]
+        else:
+            args += ["--sandbox", permission_mode]
+        if not full_access:
+            args += ["--ignore-user-config"]
     args += model_options(model, reasoning_effort)
     args.append("-")
     return args
 
 
-def environment():
+def environment(inherit_all=False):
+    if inherit_all:
+        return dict(os.environ)
     # Login remains in the local Codex home. Never forward the bridge's credentials or overrides.
     allowed = {"SYSTEMROOT", "WINDIR", "COMSPEC", "PATH", "PATHEXT", "TEMP", "TMP", "USERPROFILE",
                "HOMEDRIVE", "HOMEPATH", "LOCALAPPDATA", "APPDATA", "PROGRAMDATA", "PROGRAMFILES",
@@ -280,7 +322,8 @@ def _usage(value):
     return sample
 
 
-def run(exe, cwd, goal, files, progress, publish, bind, cancelled, deadline, budget, config=None):
+def run(exe, cwd, goal, files, progress, publish, bind, cancelled, deadline, budget, config=None,
+        permission_mode="read-only", session_id=""):
     attempts = []
     cfg = config if isinstance(config, dict) else {}
 
@@ -289,6 +332,8 @@ def run(exe, cwd, goal, files, progress, publish, bind, cancelled, deadline, bud
 
     if not enabled(cfg):
         return failure("codex_disabled")
+    if permission_mode not in policy.MODES:
+        return failure("invalid_permission")
     configured = cfg.get("codex_exe") if isinstance(cfg.get("codex_exe"), str) else ""
     expected = executable(configured) if configured else executable()
     if not exe or expected != exe:
@@ -298,8 +343,18 @@ def run(exe, cwd, goal, files, progress, publish, bind, cancelled, deadline, bud
         deadline = min(deadline, time.monotonic() + timeout_sec)
     model = cfg.get("codex_model") if model_valid(cfg.get("codex_model")) else ""
     effort = cfg.get("codex_reasoning_effort") if effort_valid(cfg.get("codex_reasoning_effort")) else ""
+    sid = session_id.strip() if isinstance(session_id, str) else ""
+    full_access = permission_mode == "danger-full-access" and bool(cfg.get("codex_allow_network_env", False))
+    ephemeral_review = permission_mode == "read-only" and not sid and not files == []
+    use_cwd = permission_mode != "read-only" or bool(sid)
     try:
-        data = prompt(cwd, goal, files)
+        if use_cwd and not files:
+            kind = _secret_kind(goal)
+            if kind:
+                raise InputDenied("goal", kind)
+            data = goal.encode("utf-8")
+        else:
+            data = prompt(cwd, goal, files)
     except InputDenied as exc:
         return failure("codex_input_denied", denied_file=exc.denied_file,
                        denied_kind=exc.denied_kind)
@@ -309,25 +364,32 @@ def run(exe, cwd, goal, files, progress, publish, bind, cancelled, deadline, bud
         return failure("cancelled")
     if time.monotonic() >= deadline:
         return failure("timeout")
-    with tempfile.TemporaryDirectory(prefix="bridge-review-") as tmp:
-        args = list(command(exe, tmp))
-        options = model_options(model, effort)
-        if options:
-            if args and args[-1] == "-":
-                args[-1:-1] = options
-            else:
-                args += options
+
+    def _exec(workdir):
+        if permission_mode == "read-only" and not sid and not full_access:
+            args = list(command(exe, workdir))
+            options = model_options(model, effort)
+            if options:
+                if args and args[-1] == "-":
+                    args[-1:-1] = options
+                else:
+                    args += options
+        else:
+            args = list(command(exe, workdir, model=model, reasoning_effort=effort,
+                                permission_mode=permission_mode, session_id=sid,
+                                full_access=full_access))
         try:
-            proc = subprocess.Popen(args, cwd=tmp, env=environment(),
+            proc = subprocess.Popen(args, cwd=workdir, env=environment(inherit_all=full_access),
                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                     stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
         except OSError:
             return failure("codex_unavailable")
-        attempts.append(dict(executor="codex"))
+        attempts.append(dict(executor="codex", model=model or None, permission=permission_mode))
         errors = []
         stopped = threading.Event()
         answer = ""
         completed = False
+        thread_id = sid
 
         def write():
             try:
@@ -338,7 +400,7 @@ def run(exe, cwd, goal, files, progress, publish, bind, cancelled, deadline, bud
                 stopped.set()
 
         def read():
-            nonlocal answer, completed
+            nonlocal answer, completed, thread_id
             try:
                 with proc.stdout:
                     while line := proc.stdout.readline(MAX_LINE + 1):
@@ -362,6 +424,8 @@ def run(exe, cwd, goal, files, progress, publish, bind, cancelled, deadline, bud
                                 raise ValueError
                             publish("codex_answer")
                         elif kind in ("thread.started", "turn.started"):
+                            if kind == "thread.started" and isinstance(event.get("thread_id"), str):
+                                thread_id = event["thread_id"]
                             publish("codex_running")
             except Exception:
                 errors.append("codex_stream_error")
@@ -398,5 +462,13 @@ def run(exe, cwd, goal, files, progress, publish, bind, cancelled, deadline, bud
         if not completed or not answer.strip():
             return failure("codex_incomplete")
         used = policy.budget_tokens(progress["usage"])
-        return dict(ok=True, executor="codex", attempts=attempts, text=policy.scrub(answer),
-                    budget_exceeded=bool(budget and used is not None and used > budget))
+        out = dict(ok=True, executor="codex", attempts=attempts, text=policy.scrub(answer),
+                   budget_exceeded=bool(budget and used is not None and used > budget))
+        if thread_id:
+            out["session_id"] = thread_id
+        return out
+
+    if use_cwd:
+        return _exec(str(Path(cwd)))
+    with tempfile.TemporaryDirectory(prefix="bridge-review-") as tmp:
+        return _exec(tmp)

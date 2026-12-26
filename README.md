@@ -9,7 +9,7 @@
 
 [English](README.en.md) · [Releases](https://github.com/xfx262866551/dsh-mcp/releases) · [变更记录](CHANGELOG.md) · [贡献指南](CONTRIBUTING.md) · [安全说明](SECURITY.md) · [许可证](LICENSE)
 
-> 当前版本：`2.1.0rc12`（Antigravity 插件 `0.10.1`） · 开源协议：MIT
+> 当前版本：`2.1.0rc13`（Antigravity 插件 `0.11.0`） · 开源协议：MIT
 
 ---
 
@@ -29,7 +29,8 @@
 控制台「任务总览」详情抽屉与任务卡片对已完成且带结果摘要的作业提供 **「让 Codex 复审」/「让 DSH 复审」** 快捷按钮：仅复制一段带新 `request_id` 的独立只读复审指令，不自动调用模型，也不携带原会话或作业 ID；剪贴板不可用时显示可复制文本框。
 
 - `dsh_ready` 和 `dsh_delegate` 都传 `executor="codex"` 即可直达 Codex。省略或传 `"dsh"` 沿用 DSH。调用失败不会自动换助手。两端共用作业队列、目录冲突保护、`dsh_follow` 和 `dsh_get_task` 取消入口。任务总览可按助手名搜索。
-- Codex 只处理一次性只读目标。反重力通过 `goal` 和可选 `review_files` 发送获准的材料。最多 16 个项目相对路径，UTF-8 文件与目标合计上限 128 KiB。内容会发给 Codex 模型，禁止选择敏感材料。CLI 使用空临时目录，关闭 Shell、插件、应用、钩子、联网搜索和子助手。不能自行浏览仓库、改文件或续接 DSH 会话。`verify_files` 由桥接层检查，不会自动把内容交给模型。
+- Codex 默认使用临时只读模式。反重力通过 `goal` 和可选 `review_files` 发送获准的材料。最多 16 个项目相对路径，UTF-8 文件与目标合计上限 128 KiB。内容会发给 Codex 模型，禁止选择敏感材料。CLI 使用空临时目录，关闭 Shell、插件、应用、钩子、联网搜索和子助手。不能自行浏览仓库、改文件或续接 DSH 会话。`verify_files` 由桥接层检查，不会自动把内容交给模型。
+- 在 `policy.json` 允许的范围内，可在控制台选择 `workspace-write` 或 `danger-full-access`，让 Codex 在项目目录执行命令、编辑文件和续跑 Codex 会话。仅在全权限模式下显式开启 `codex_allow_network_env` 才会继承本机 Git 和 GitHub CLI 环境。
 - 使用本机已登录的 Codex CLI。可在控制台指定可信的 `codex.exe` 绝对路径，未指定时依次检查 `DSH_MCP_CODEX_EXE`、PATH 和本机安装目录。策略含显式 DSH 服务商白名单时须指定可信路径。关闭面板开关可停用 Codex。将 `DSH_MCP_CODEX_EXE` 设为 `off` 并重启桥接会强制停用，面板路径和开关都不能覆盖它。就绪只检查可执行文件与策略，不探测账号。旧 CLI 缺少所需隔离参数时请升级。
 - Codex 使用自身登录和默认模型，不读取 DSH 模型队列。使用只读软预算，按终态返回的非缓存用量告警，无法保证硬上限。结果文本仅在当前桥接进程内可取，重启后保留作业状态及用量。历史会话和回收站只管理 DSH 托管会话。相同请求会复用作业，文件变更后需要新审核时请指定新的 `request_id`。
 - 启用摘要时，兼容模式下非临时 DSH 作业可保存最多 2000 个脱敏字符。Codex 和临时 DSH 的新摘要只用于当前桥接进程的内嵌复审，独立控制台和重启后的进程无法读取。严格隔离不保存新摘要，也不显示摘要。旧版临时摘要不再展示，升级不会删除历史数据。
@@ -78,7 +79,7 @@ python -m dsh_mcp doctor --probe --save
 python -m ops.m0_package <目标插件目录>
 ```
 
-1. 将生成的 `0.10.1` 插件目录放入 Antigravity 客户端插件目录（完整插件也可直接从 Releases 下载 `dsh-mcp-antigravity-plugin.zip` 解压使用，依赖宿主 `PATH` 中的 Python 3.12+）。
+1. 将生成的 `0.11.0` 插件目录放入 Antigravity 客户端插件目录（完整插件也可直接从 Releases 下载 `dsh-mcp-antigravity-plugin.zip` 解压使用，依赖宿主 `PATH` 中的 Python 3.12+）。
 2. 打开左侧 **「DSH 控制台 → 实时配置」**，核对生效权限、工具模式、授权目录、模型权重和预算，再点击 **「保存并立即生效」**。
 3. 新开对话直接描述目标即可：纯问答或 1–2 行极小改动直接处理，多文件读写、排查、重构、测试与构建默认先调用 `dsh_ready` 再 `dsh_delegate`。
 

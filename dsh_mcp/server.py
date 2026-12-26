@@ -1023,12 +1023,18 @@ def _stream(proc, task, timeout, provider, model):
 def _submit(options, asynchronous, *, expected_job=None, delegation=None, review_files=None):
     executor = (delegation or {}).get("executor", "dsh")
     codex = executor == "codex"
-    if codex and (options["permission_mode"] != "read-only" or options["intent"] != "new"
-                  or options["session_id"] or options["resume_job_id"] or options["worktree"]
-                  or options["max_repairs"] or options["required_plugins"] or options["optional_plugins"]
-                  or options["enable_plugin_manager"] or options["enable_windows_mcp"] or options["add_dirs"]):
-        return _error("codex_read_only_ephemeral", "Only independent read-only reviews are supported")
     codex_cfg = {}
+    if codex:
+        codex_cfg, _ = runtime_config.load(DSH_HOME, POLICY)
+        codex_eff = codex_worker.effective_permission(codex_cfg, POLICY)
+        if ((options["permission_mode"] != "read-only" and codex_eff == "read-only")
+                or (options["permission_mode"] == "danger-full-access" and codex_eff != "danger-full-access")
+                or (options["intent"] == "continue" and codex_eff == "read-only")
+                or options["worktree"] or options["max_repairs"] or options["required_plugins"]
+                or options["optional_plugins"] or options["enable_plugin_manager"]
+                or options["enable_windows_mcp"] or options["add_dirs"]
+                or options["resume_job_id"]):
+            return _error("codex_read_only_ephemeral", "Requested Codex mode is not enabled in live config")
     if codex:
         codex_cfg, _ = runtime_config.load(DSH_HOME, POLICY)
         if not codex_worker.enabled(codex_cfg):
@@ -1344,9 +1350,13 @@ def _submit(options, asynchronous, *, expected_job=None, delegation=None, review
                         if not codex_worker.enabled(run_cfg):
                             result = _error("codex_disabled", "Codex is disabled by the environment or live config")
                         else:
+                            codex_perm = opts["permission_mode"]
+                            if codex_perm == "danger-full-access" and codex_worker.effective_permission(run_cfg, submitted_policy) != "danger-full-access":
+                                codex_perm = codex_worker.effective_permission(run_cfg, submitted_policy)
                             result = codex_worker.run(exe, cwd, opts["task"], review_files or [], progress,
                                                       report, bind, cancelled, deadline, budget,
-                                                      config=run_cfg)
+                                                      config=run_cfg, permission_mode=codex_perm,
+                                                      session_id=opts.get("session_id") or "")
                     else:
                         result=_managed_run(**opts,on_proc=bind,is_cancelled=cancelled)
                     if result.get("ok") and (checks or suite) and not cancelled():

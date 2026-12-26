@@ -2,6 +2,12 @@
 
 本项目遵循语义化版本预发布编号。所有版本均采用 [MIT 许可证](LICENSE)，版权归属 xfx262866551。
 
+## 2.1.0rc13（候选版 / Release Candidate）— 插件版本 0.11.0 — 2026-12-26
+
+- M26 为 Codex 增加三档权限。默认保留临时只读评审（`read-only`），控制台可选择工作区写入（`workspace-write`）或全权限（`danger-full-access`），实际权限受 `policy.json` 上限约束。
+- 获准后，Codex 可在指定工作区执行命令、修改文件，并通过 `codex exec resume` 继续原会话。
+- 仅在全权限模式下显式开启控制台的 `codex_allow_network_env`，Codex 才会继承本机 `git` 和 `gh` 环境。默认关闭。
+
 ## 2.1.0rc12（候选版 / Release Candidate）— 插件版本 0.10.1
 
 - 修复源码包自测依赖内部文档的问题。公开测试核对实际导出的文档和代码，内部架构文档仍由工作区检查。

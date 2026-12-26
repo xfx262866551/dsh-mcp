@@ -9,7 +9,7 @@ A Windows-only MCP bridge connecting trusted local MCP clients (such as Antigrav
 
 [中文](README.md) · [Releases](https://github.com/xfx262866551/dsh-mcp/releases) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [License](LICENSE)
 
-> Current version: `2.1.0rc12` (Antigravity plugin `0.10.1`) · License: MIT
+> Current version: `2.1.0rc13` (Antigravity plugin `0.11.0`) · License: MIT
 
 ---
 
@@ -29,7 +29,8 @@ Use a full plugin build with dual assistant support. Ask Antigravity to review a
 The console job detail drawer and task card add a **“让 Codex 复审” / “让 DSH 复审” (Review with Codex/DSH)** shortcut for completed jobs with a result summary: it only copies a standalone read-only review prompt with a fresh `request_id`, never runs a model automatically, and carries no original session or job IDs; a copyable text box appears when the clipboard is unavailable.
 
 - Pass `executor="codex"` to both `dsh_ready` and `dsh_delegate` to run Codex directly. The default is `"dsh"`. Failures never switch assistants automatically. Both use the same queue, directory conflict checks, `dsh_follow`, and cancellation through `dsh_get_task`. Search the job list by assistant name.
-- Codex is read-only and ephemeral. Only the goal and optional `review_files` are supplied as task context. Select up to 16 authorized relative UTF-8 files within a combined 128 KiB limit including the goal. Contents go to the Codex model. Exclude sensitive material. The CLI runs in an empty temporary directory with shell, plugins, apps, hooks, web search and subagents disabled. No autonomous repository browsing, edits or DSH continuation. The bridge checks `verify_files` locally.
+- By default, Codex runs in a temporary, read-only session. Only the goal and optional `review_files` are supplied as task context. Select up to 16 authorized relative UTF-8 files within a combined 128 KiB limit including the goal. Contents go to the Codex model. Exclude sensitive material. The CLI runs in an empty temporary directory with shell, plugins, apps, hooks, web search and subagents disabled. No autonomous repository browsing, edits or DSH continuation. The bridge checks `verify_files` locally.
+- If `policy.json` permits, select `workspace-write` or `danger-full-access` in the console to run commands, edit files in the project directory and resume Codex sessions. Inheriting the local Git and GitHub CLI environment requires both full access and an explicit `codex_allow_network_env` opt-in.
 - Sign into a compatible local Codex CLI. Set a trusted absolute path for `codex.exe` in the console or via `DSH_MCP_CODEX_EXE`. An explicit DSH provider allowlist requires a pinned path. Without a pin, the bridge checks PATH and then the local installation. Turn off Codex in the console or set `DSH_MCP_CODEX_EXE=off` and restart the bridge. This environment override takes precedence over both the console switch and the configured path. Readiness checks discovery and policy only. Upgrade older CLIs missing required isolation flags.
 - Codex uses its own login and default model. The read budget is soft, with warnings based on final non-cached usage. Results are available in memory until restart. Job status and usage persist. Session history and trash cover managed DSH sessions only. Use a fresh `request_id` for a new review after files change.
 - In compatibility mode, enabled summaries persist up to 2,000 scrubbed characters for non-temporary DSH jobs. New Codex and temporary DSH summaries are available only in the originating bridge process for embedded review. Standalone dashboards and restarted processes cannot retrieve them. Strict isolation suppresses summary storage and display. Older temporary summaries remain on disk but are hidden.
@@ -78,7 +79,7 @@ python -m dsh_mcp doctor --probe --save
 python -m ops.m0_package <plugin-destination>
 ```
 
-1. Copy the generated `0.10.1` plugin directory into your Antigravity plugins folder (or extract `dsh-mcp-antigravity-plugin.zip` from Releases; the plugin uses `python` from the host `PATH`).
+1. Copy the generated `0.11.0` plugin directory into your Antigravity plugins folder (or extract `dsh-mcp-antigravity-plugin.zip` from Releases; the plugin uses `python` from the host `PATH`).
 2. Open **DSH 控制台 → 实时配置 (Live Config)**. Check effective permissions, tools, directories, model weights and budgets before saving.
 3. Start a new chat and describe your goal: tiny questions or 1–2 line edits run directly, while multi-file reading/edits, debugging, refactoring, tests, and builds default to `dsh_ready` followed by `dsh_delegate`.
 
