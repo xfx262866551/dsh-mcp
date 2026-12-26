@@ -9,7 +9,7 @@ A Windows-only MCP bridge connecting trusted local MCP clients (such as Antigrav
 
 [中文](README.md) · [Releases](https://github.com/xfx262866551/dsh-mcp/releases) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [License](LICENSE)
 
-> Current version: `2.1.0rc11` (Antigravity plugin `0.10.0`) · License: MIT
+> Current version: `2.1.0rc12` (Antigravity plugin `0.10.1`) · License: MIT
 
 ---
 
@@ -17,7 +17,7 @@ A Windows-only MCP bridge connecting trusted local MCP clients (such as Antigrav
 
 - **Headless on demand**: Connects to MCP clients over stdio and spawns the local DSH headless CLI per task — no resident desktop window required.
 - **Autonomous delegation & scheduling**: The Antigravity plugin adds `dsh_ready`, `dsh_delegate`, and `dsh_follow` with parallel read-only goals, stable `task_id` session reuse, and per-directory conflict queuing.
-- **Live console & weighted model queue**: The embedded Antigravity DSH Console edits permissions, Superagent mode, session/compaction settings, default read/write token budgets, Codex executor settings (toggle, read-only model dropdown from `models_cache.json` with custom fallback, reasoning effort, timeout, and path override), and weighted provider/model failover queues (with health dots, elapsed/silent timers, and automatic cooldown skipping). Run `dsh-mcp dashboard --open` to launch the standalone browser console automatically using saved plugin config, with optional scrubbed result summaries cleared together with permanently purged tasks.
+- **Live console & weighted model queue**: The embedded Antigravity DSH Console edits permissions, Superagent mode, session/compaction settings, default read/write token budgets, Codex executor settings (toggle, read-only model dropdown from `models_cache.json` with custom fallback, reasoning effort, timeout, and path override), and weighted provider/model failover queues (with health dots, elapsed/silent timers, and automatic cooldown skipping). Run `dsh-mcp dashboard --open` to launch the standalone browser console automatically using saved plugin config, with optional scrubbed summaries for managed DSH tasks cleared on permanent purge.
 - **Read-only by default**: Local policy files govern allowed roots, permissions, test suites, and native plugin allowlists. Bridge state lives under `DSH_HOME/mcp-bridge-dev` without modifying native DSH settings.
 - **Advanced engineering workflows**: Opt-in Git worktree isolation, bounded automatic repairs, local cost routing, context compaction, and strict per-task memory isolation.
 - **Diagnostics & safe upgrades**: Built-in `dsh-mcp doctor` checks, in-place plugin `--upgrade`, and `bundle_version.json` mismatch warnings.
@@ -26,10 +26,13 @@ A Windows-only MCP bridge connecting trusted local MCP clients (such as Antigrav
 
 Use a full plugin build with dual assistant support. Ask Antigravity to review an authorized file with Codex alone, or implement a change with DSH and then request a separate Codex review. Antigravity selects the assistant and checks the results. Cross-review involves two separately billed requests.
 
+The console job detail drawer and task card add a **“让 Codex 复审” / “让 DSH 复审” (Review with Codex/DSH)** shortcut for completed jobs with a result summary: it only copies a standalone read-only review prompt with a fresh `request_id`, never runs a model automatically, and carries no original session or job IDs; a copyable text box appears when the clipboard is unavailable.
+
 - Pass `executor="codex"` to both `dsh_ready` and `dsh_delegate` to run Codex directly. The default is `"dsh"`. Failures never switch assistants automatically. Both use the same queue, directory conflict checks, `dsh_follow`, and cancellation through `dsh_get_task`. Search the job list by assistant name.
 - Codex is read-only and ephemeral. Only the goal and optional `review_files` are supplied as task context. Select up to 16 authorized relative UTF-8 files within a combined 128 KiB limit including the goal. Contents go to the Codex model. Exclude sensitive material. The CLI runs in an empty temporary directory with shell, plugins, apps, hooks, web search and subagents disabled. No autonomous repository browsing, edits or DSH continuation. The bridge checks `verify_files` locally.
-- Sign into a compatible local Codex CLI. The bridge recognizes `codex.exe` on PATH under `%LOCALAPPDATA%/OpenAI/Codex/bin`. For other installs or an explicit DSH provider allowlist, pin a trusted absolute path in the plugin environment with `DSH_MCP_CODEX_EXE`. Set it to `off` and restart to disable. Readiness checks discovery and policy only. Upgrade older CLIs missing required isolation flags.
+- Sign into a compatible local Codex CLI. Set a trusted absolute path for `codex.exe` in the console or via `DSH_MCP_CODEX_EXE`. An explicit DSH provider allowlist requires a pinned path. Without a pin, the bridge checks PATH and then the local installation. Turn off Codex in the console or set `DSH_MCP_CODEX_EXE=off` and restart the bridge. This environment override takes precedence over both the console switch and the configured path. Readiness checks discovery and policy only. Upgrade older CLIs missing required isolation flags.
 - Codex uses its own login and default model. The read budget is soft, with warnings based on final non-cached usage. Results are available in memory until restart. Job status and usage persist. Session history and trash cover managed DSH sessions only. Use a fresh `request_id` for a new review after files change.
+- In compatibility mode, enabled summaries persist up to 2,000 scrubbed characters for non-temporary DSH jobs. New Codex and temporary DSH summaries are available only in the originating bridge process for embedded review. Standalone dashboards and restarted processes cannot retrieve them. Strict isolation suppresses summary storage and display. Older temporary summaries remain on disk but are hidden.
 
 ## Requirements
 
@@ -50,6 +53,8 @@ git clone https://github.com/xfx262866551/dsh-mcp.git
 cd dsh-mcp
 python -m pip install .
 ```
+
+Or use the one-step script (PowerShell 5.1): `ops/install.ps1` (`powershell -ExecutionPolicy Bypass -File .\ops\install.ps1`), with `-PluginDir`, `-Wheel`, `-NoPlugin` and `-OpenDashboard`. It never touches 2.0 runtime paths (`%USERPROFILE%\.dsh\mcp-bridge`, `%USERPROFILE%\.local\dsh_mcp_server.py`) or Antigravity's main `mcp_config.json`.
 
 ### 2. Run diagnostics
 
@@ -73,7 +78,7 @@ python -m dsh_mcp doctor --probe --save
 python -m ops.m0_package <plugin-destination>
 ```
 
-1. Copy the generated `0.10.0` plugin directory into your Antigravity plugins folder (or extract `dsh-mcp-antigravity-plugin.zip` from Releases; the plugin uses `python` from the host `PATH`).
+1. Copy the generated `0.10.1` plugin directory into your Antigravity plugins folder (or extract `dsh-mcp-antigravity-plugin.zip` from Releases; the plugin uses `python` from the host `PATH`).
 2. Open **DSH 控制台 → 实时配置 (Live Config)**. Check effective permissions, tools, directories, model weights and budgets before saving.
 3. Start a new chat and describe your goal: tiny questions or 1–2 line edits run directly, while multi-file reading/edits, debugging, refactoring, tests, and builds default to `dsh_ready` followed by `dsh_delegate`.
 
@@ -144,6 +149,8 @@ When the host does not support MCP Apps, all five panel tools (`dsh_panel`, `dsh
 python -m pip install -U .
 python -m ops.m0_package <existing-plugin-folder> --upgrade
 ```
+
+One-step upgrade (PowerShell 5.1): `ops/upgrade.ps1` (`powershell -ExecutionPolicy Bypass -File .\ops\upgrade.ps1`), with `-PluginDir`, `-Wheel`, `-BackupDir` and `-Force`. It backs up `tasks.sqlite`, `jobs.sqlite` and `mcp-bridge-policy.json` when present, upgrades the Python package, then runs `python -m ops.m0_package <plugin-folder> --upgrade` while preserving custom `env`/`args`/`command`, and never touches the 2.0 release.
 
 - `--upgrade` replaces only plugin-owned files (`plugin.json`, `hooks.json`, `context.py`, `serve.py`, `mcp.json`, `bundle_version.json`, `skills/`, `dsh_mcp/`), preserves any custom files you added, and refuses folders that are not DSH plugin directories.
 - Stop active tasks before upgrading and restart the client afterwards. If the bundled `dsh_mcp` copy differs from the installed package version, `dsh-mcp doctor` reports a `plugin_version_mismatch` warning.

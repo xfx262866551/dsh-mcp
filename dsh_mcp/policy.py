@@ -351,6 +351,41 @@ _CREDENTIAL = re.compile(r"""(?ix)
 """)
 MASK = "[REDACTED]"
 
+_SECRET_KIND_PATTERNS = (
+    ("private_key", re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")),
+    ("provider_token", re.compile(
+        r"(?<![A-Za-z0-9_-])(?:sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9_]{20,}"
+        r"|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}"
+        r"|AIza[0-9A-Za-z_-]{30,}|xox[baprs]-[A-Za-z0-9-]{20,})")),
+    ("jwt_token", re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}")),
+    ("url_credential", re.compile(r"(?i)\bhttps?://[^/\s:@]+:[^/\s@]+@")),
+    ("authorization", re.compile(
+        r"(?i)\bAuthorization\s*[:=]\s*(?:(?:Bearer|Basic|Token)\s+)?[\"']?[A-Za-z0-9._~+/=-]{20,}")),
+    ("bearer_token", re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{20,}")),
+    ("basic_auth", re.compile(r"(?i)\bBasic\s+[A-Za-z0-9+/=]{16,}")),
+)
+_CREDENTIAL_ASSIGNMENT = re.compile(
+    r"(?i)(?:[\"']?[A-Za-z0-9_.-]{0,64}(?:api[_-]?key|secret|password|passwd|access[_-]?token|refresh[_-]?token)[\"']?)"
+    r"\s*[:=]\s*(?:\"([^\"]{20,})\"|'([^']{20,})'|([A-Za-z0-9_/+=-]{24,}))")
+_PLACEHOLDER_WORD = re.compile(
+    r"(?i)(?:^|_)(?:your|my|example|sample|placeholder|dummy|fake|test|changeme|change_me"
+    r"|redacted|replace|todo|env)(?:_|$)")
+
+
+def find_secret_kind(text):
+    """Return the high-confidence secret category found in text, or None."""
+    if not isinstance(text, str) or not text:
+        return None
+    for kind, pattern in _SECRET_KIND_PATTERNS:
+        if pattern.search(text):
+            return kind
+    for match in _CREDENTIAL_ASSIGNMENT.finditer(text):
+        value = match.group(1) or match.group(2) or match.group(3) or ""
+        if _PLACEHOLDER_WORD.search(value) or re.fullmatch(r"[xX0*_-]+", value):
+            continue
+        return "credential_assignment"
+    return None
+
 
 def scrub(text):
     if not isinstance(text, str):

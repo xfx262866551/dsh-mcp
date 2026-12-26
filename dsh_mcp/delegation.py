@@ -59,7 +59,7 @@ def ready(b, cwd, tag, executor="dsh"):
     folder = project(b, cwd, tag, require_dsh=executor == "dsh")
     if executor == "codex":
         config, _ = runtime_config.load(b.DSH_HOME, b.POLICY)
-        if not config.get("codex_enabled", True):
+        if not codex_worker.enabled(config):
             return fail("codex_disabled", executor="codex")
         configured = str(config.get("codex_exe") or "")
         exe = codex_worker.executable(configured) if configured else codex_worker.executable()
@@ -170,6 +170,8 @@ def job_summary(b, row, tag):
     else:
         action = "stop_and_inspect"
     attempts = result.get("attempts") or []
+    denied = {key: result[key] for key in ("denied_file", "denied_kind")
+              if isinstance(result.get(key), str) and result[key]}
     return dict(job_id=jid, task_id=task, executor=row.get("executor","dsh"), index=row["delegation"]["index"], status=state,
                 phase=progress.get("phase"), steps=progress.get("steps"), reason=reason,
                 next=action, verification="passed" if verified else "failed" if verified is False else "not_run",
@@ -180,7 +182,7 @@ def job_summary(b, row, tag):
                 budget_exceeded=bool(snap.get("budget_exceeded")),
                 model=attempts[-1].get("model") if attempts else None,
                 attempts=len(attempts), compact_hint=bool(result.get("compact_hint") or result.get("handoff_hint")),
-                repair_stop=(snap.get("repair") or {}).get("stop"))
+                repair_stop=(snap.get("repair") or {}).get("stop"), **denied)
 
 
 def status(b, tag, run):
@@ -326,7 +328,7 @@ def submit(b, cwd, tag, goal, parallel, previous, request_id, write, files, budg
     folder = project(b,cwd,tag,require_dsh=not codex)
     rt_cfg, _rt_status = runtime_config.load(b.DSH_HOME, b.POLICY)
     if codex:
-        if not rt_cfg.get("codex_enabled", True):
+        if not codex_worker.enabled(rt_cfg):
             return fail("codex_disabled", executor=executor)
         configured = str(rt_cfg.get("codex_exe") or "")
         exe = codex_worker.executable(configured) if configured else codex_worker.executable()

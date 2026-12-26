@@ -1,9 +1,11 @@
 """Self-contained dashboard without remote assets or third-party scripts."""
+from .ui_shared import CODEX_CSS, HEALTH_CSS, PROBE_CSS, ROOT_VARS_CSS, SHARED_JS_HELPERS
+
 PAGE = r"""<!doctype html>
 <html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>DSH MCP · 本地控制台</title>
 <style>
-:root{--bg:#f4f6fa;--fg:#192841;--card:#fff;--line:#dfe6ef;--muted:#63748b;--header:#12243b;--accent:#126b63;--accent2:#10574e;--warn-bg:#fff2df;--warn-fg:#943416;--warn-line:#b45309;--soft:#f8fafc;--hover:#edf4fb;--grid:#e8eef3}
+__ROOT_VARS_CSS__
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:14px "Segoe UI","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
 header,.row,nav,.brand,.legend,.tools,.verbar{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
 header{color:white;background:var(--header);padding:0 5%;min-height:66px}
@@ -46,17 +48,17 @@ dialog::backdrop{background:#11233a55}dialog h2{font-size:20px;overflow-wrap:any
 .cfgGroup{border:1px solid var(--line);border-radius:10px;padding:14px 16px;margin:14px 0;background:var(--soft)}
 .cfgGroup>summary{cursor:pointer;font-weight:600;font-size:15px;padding:2px 0;outline-offset:4px}.cfgGroup h3{margin-bottom:10px}.cfgRow{gap:18px;margin:8px 0}
 details.cfgGroup[open]>summary{margin-bottom:10px}.policyOff{color:var(--warn-line);font-weight:600}tr.policyBlocked{opacity:.72}
-.codexOn,.codexSafe{background:#e4f3f2;color:#0b6b5f}.codexMissing{background:#fff2df;color:#943416}.codexOff{background:#eef1f5;color:#63748b}
-#cfgCodexStatus code{font-family:Consolas,monospace;font-size:12px;background:var(--soft);border:1px solid var(--line);border-radius:6px;padding:2px 6px;overflow-wrap:anywhere}
-#cfgCodexWarn{color:var(--warn-fg)}
-#cfgCodexModelHint,#cfgCodexModelReason{color:var(--muted)}
+__CODEX_CSS__
 @media(max-width:980px){.graphs{grid-template-columns:1fr}.graphs>div+div{margin-top:52px;border-top:1px solid var(--line);padding-top:20px}.stats{grid-template-columns:1fr 1fr;row-gap:20px}.stats div{padding:0 15px}.tools{margin:0}header{padding-top:12px}nav{order:3;width:100%;margin:0}nav button{padding:12px 16px}.filters input{margin:0;width:100%}strong{font-size:23px}td,th{padding:12px}.graphs>div{padding:0 14px}.bar:nth-child(even) span{display:none}.split{gap:6px}.legend{font-size:11px}}
 #historyBar{background:var(--soft);border-block:1px solid var(--line);gap:10px}
 #historyBar input[type=date]{width:auto}#historyBar button:disabled{opacity:.5;cursor:default}
 #historyBar input[type=checkbox],td input[type=checkbox]{width:16px;height:16px;vertical-align:middle;accent-color:var(--accent);margin-right:8px}
 .danger{color:var(--warn-fg);border-color:var(--warn-line)}#historyMsg{flex-basis:100%;color:var(--muted)}
 #historyList{max-height:32vh;overflow:auto;padding-left:22px}#historyList li{margin-bottom:8px}
-.healthDot{display:inline-block;width:10px;height:10px;border-radius:50%;background:#9aa7b8;vertical-align:middle}.health-healthy{background:#16a34a}.health-cooling{background:#e0a800}.health-failing{background:#dc2626}.health-unknown{background:#9aa7b8}.resultSummary{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--soft);border-radius:6px;padding:8px 10px}
+__HEALTH_CSS__
+#cfgChannelBar{background:var(--soft);border-block:1px solid var(--line);padding:10px 22px;gap:12px;font-size:13px}
+#cfgHealth7d{font-weight:600}
+__PROBE_CSS__
 </style>
 <header><div class="brand"><svg viewBox="0 0 32 32" fill="none" stroke="#61e4cf" stroke-width="3" stroke-linejoin="round"><path d="M3 6h14l11 10-11 10H3l10-10z"/><path stroke="white" d="M3 16h4"/></svg>DSH MCP 控制台</div>
 <nav><button class="on">任务总览</button><button>会话管理</button><button>实时配置</button></nav>
@@ -106,16 +108,17 @@ details.cfgGroup[open]>summary{margin-bottom:10px}.policyOff{color:var(--warn-li
 <label>Codex 超时上限（秒） <input type="number" id="cfgCodexTimeout" min="0" max="1800" step="10" style="width:120px" title="0 = 跟随调用方默认；正数 10–1800"></label>
 <label>codex.exe 路径覆盖 <input type="text" id="cfgCodexExe" maxlength="260" placeholder="留空自动检测或使用 DSH_MCP_CODEX_EXE" autocomplete="off" spellcheck="false" style="width:320px"></label>
 </div>
-<small>固定安全边界：临时只读、不读用户配置（--ignore-user-config）、不转发密钥；仅接受已存在的本地绝对路径且文件名必须为 codex.exe，留空时依次使用 DSH_MCP_CODEX_EXE、PATH 与 %LOCALAPPDATA%\OpenAI\Codex\bin。</small></details>
+<small>DSH_MCP_CODEX_EXE=off 会强制停用 Codex，面板无法覆盖。固定安全边界：临时只读、不读用户配置（--ignore-user-config）、不转发密钥；仅接受已存在的本地绝对路径且文件名必须为 codex.exe，留空时依次使用 DSH_MCP_CODEX_EXE、PATH 与 %LOCALAPPDATA%\OpenAI\Codex\bin。</small></details>
 <details class="cfgGroup" open><summary>预算与默认路由</summary><div class="row cfgRow">
 <label>默认只读预算 (token) <input type="number" id="cfgReadBudget" min="0" max="10000000" step="1000" style="width:130px" title="0 = 不设桥接固定上限，仍记录实耗" oninput="budgetHint()"></label>
 <label>默认写入预算 (token) <input type="number" id="cfgWriteBudget" min="0" max="10000000" step="1000" style="width:130px" title="0 = 不设桥接固定上限，仍记录实耗" oninput="budgetHint()"></label>
 </div><small id="cfgBudgetHint">0 = 不设桥接固定上限，仍记录实耗；清空输入框将按保守默认值 100000/300000 处理（非新装默认 0/0）；1000–10000000 为显式软上限（按回传用量检查，非账单硬上限）。</small>
-<div class="row cfgRow"><label><input type="checkbox" id="cfgSaveSummary"> 任务完成后保存脱敏结果摘要（最多 2000 字符，随永久删除一并清除）</label></div></details>
+<div class="row cfgRow"><label><input type="checkbox" id="cfgSaveSummary"> 启用脱敏结果摘要（最多 2000 字符）。临时任务和 Codex 仅在当前桥接进程可见，严格隔离不保存摘要。</label></div></details>
 <details class="cfgGroup"><summary>目录白名单</summary><div class="row cfgRow">
 <label style="display:block"><input type="checkbox" id="cfgFollowCwd"> 自动放行当前打开的项目目录（反重力按会话确认项目，独立入口限桥接启动目录及子目录）</label></div>
 <label id="cfgRootsWrap" style="display:block;margin:6px 0">高级白名单目录（roots，每行一个本地绝对路径，仅在关闭上方自动放行时生效）<textarea id="cfgRoots" rows="3" style="display:block;width:100%;margin-top:6px;font-family:monospace;padding:8px 10px;border-radius:7px;border:1px solid #dae1eb;background:var(--card);color:inherit" placeholder="E:\Projects\MyApp"></textarea></label>
 <small>清空目录后保存会明确报错并保留原目录，不会静默假装已清空。</small></details>
+<div class="row cfgRow" id="cfgChannelBar"><span id="cfgHealth7d">7 天通道汇总：正在读取…</span><button id="cfgProbeBtn" type="button">测连通</button><span id="cfgProbeResult" class="sub"></span></div>
 <details class="cfgGroup" open><summary>模型权重队列</summary><p class="sub">数字越大越优先，同权重按列表顺序，失败自动顺延；不在策略白名单中的模型会被禁用并标注。</p>
 <div class="table"><table><thead><tr><th>启用</th><th>健康</th><th>服务商</th><th>模型</th><th>策略允许</th><th>权重 (1–1000，越大越优先)</th><th>推理强度</th></tr></thead><tbody id="cfgQueue"></tbody></table></div></details>
 <div class="row" style="margin-top:16px"><button class="primary" id="cfgSave">保存并立即生效</button><button id="cfgReload">↻ 重新读取 DSH 配置</button><small id="cfgMsg"></small></div>
@@ -126,11 +129,8 @@ details.cfgGroup[open]>summary{margin-bottom:10px}.policyOff{color:var(--warn-li
 const $=s=>document.querySelector(s), fmt=x=>x==null?'—':x.toLocaleString('zh-CN'),
 clock=t=>new Date(t*1000).toLocaleTimeString('zh-CN',{hour12:false}),
 date=t=>new Date(t*1000).toLocaleDateString('zh-CN')+' '+clock(t),
-esc=x=>String(x??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'",'&#39;'),
-budgetValue=(id,legacy)=>{const v=parseInt($(id)?.value,10);return Number.isNaN(v)?legacy:(v===0?0:Math.max(1000,Math.min(10000000,v)))},
-labels=new Map(Object.entries({completed:'已完成',running:'运行中',queued:'排队中',failed:'失败',cancelled:'已取消',interrupted:'已中断',cancelling:'取消中',draining:'收尾中',active:'可继续',archived:'已归档',trashed:'回收站',purging:'待完成清除'})),
-colors=['#10867c','#416bd1','#cc4a44','#98a7bb'], groups=['已完成','进行中','异常','其他'],
-group=s=>['completed','active'].includes(s)?0:['running','queued','draining','cancelling'].includes(s)?1:['failed','interrupted'].includes(s)?2:3;
+esc=x=>String(x??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'",'&#39;');
+__SHARED_JS_HELPERS__
 function budgetHint(){
  const h=$('#cfgBudgetHint');if(!h)return;
  const empty=[$('#cfgReadBudget'),$('#cfgWriteBudget')].some(el=>el&&el.value.trim()==='');
@@ -225,7 +225,21 @@ function providerHealthState(provider,model,cfg){
 }
 function healthDot(provider,model,cfg){
  const state=providerHealthState(provider,model,cfg);
- return '<span class="healthDot health-'+state.status+'" title="'+esc(state.title)+'" aria-label="'+state.status+'"></span>';
+ return healthDotHtml(state.status,state.title);
+}
+function renderHealth7d(h){
+ const box=$('#cfgHealth7d');if(!box)return;
+ box.textContent=healthSummaryText(h);
+}
+function renderProbeResult(out){
+ const box=$('#cfgProbeResult');if(!box)return;
+ if(!out||out.ok===false){box.textContent='测连通失败：'+((out&&(out.message||out.error))||'服务不可用');return}
+ const ch=out.channels||{};
+ let html='';
+ if(ch.codex){const c=ch.codex,txt=c.status==='available'?'可用':c.status==='disabled'?'已停用':'不可用';html+=probeBadgeHtml('Codex '+txt+(c.source?'（'+c.source+'）':''),c.status)}
+ if(ch.dsh){const d=ch.dsh,label={ok:'正常',degraded:'降级',unavailable:'不可用'}[d.status]||d.status||'未知';html+=probeBadgeHtml('DSH '+label,d.status==='ok'?'ok':d.status);
+  for(const p of (d.providers||[])){const st=p.status||'unknown',reason=p.reason?' · '+p.reason:'';html+=probeBadgeHtml((p.provider||'provider')+' '+st+reason,st)}}
+ box.innerHTML=html||'<span class="sub">没有可探测的通道</span>';
 }
 const chosen=new Set(), historyLabels={archive:'归档',restore:'恢复使用',trash:'移到回收站',recover:'还原到已归档',purge:'永久删除'};
 let historyBusy=false;
@@ -289,7 +303,7 @@ function listing(){
  $('thead').innerHTML='<tr>'+(sessions?['任务','项目','状态','轮次','上下文 Token','峰值','更新时间']:['任务','项目','状态','Token','工具调用','耗时','开始时间']).map(k=>'<th>'+k+'</th>').join('')+'</tr>';
  const body=$('tbody');body.replaceChildren();
  for(const r of rows){
-  const tr=body.insertRow(), over=r.status==='completed'&&r.budget_exceeded, c=over?'#b45309':colors[group(r.status)], elapsed=typeof r.elapsed_sec==='number'?r.elapsed_sec:Math.max(0,(r.end||data.now)-r.at), silent=r.status==='running'&&typeof r.silent_sec==='number'?r.silent_sec:null, duration=elapsed+' 秒'+(silent!=null?'（静默 '+silent+' 秒）':'');
+  const tr=body.insertRow(), over=r.status==='completed'&&r.budget_exceeded, c=over?'#b45309':colors[group(r.status)], elapsed=typeof r.elapsed_sec==='number'?r.elapsed_sec:Math.max(0,(r.end||data.now)-r.at), silent=r.status==='running'&&typeof r.silent_sec==='number'?r.silent_sec:null, duration=formatElapsed(elapsed,silent);
   const values=[r.task,r.project,over?'已完成（超预算）':(labels.get(r.status)||'未知'),...(sessions?[fmt(r.turns),fmt(r.context),fmt(r.peak)]:[fmt(r.total)+(r.partial?'*':''),fmt(r.tools),duration]),date(r.at)];
   tr.tabIndex=0;
   values.forEach((v,i)=>{const td=tr.insertCell();if(i===2)td.innerHTML='<span class="badge" style="color:'+c+';background:'+c+'14">'+v+'</span>';else td.textContent=v});
@@ -317,6 +331,7 @@ function listing(){
     if(r.result_summary)pairs.push(['结果摘要',r.result_summary]);
    }
    $('article').innerHTML='<h2>'+esc(r.task)+'</h2>'+pairs.map(([k,v])=>'<p>'+k+'<b>'+esc(v)+'</b></p>').join('');
+   if(!sessions&&r.status==='completed'&&r.result_summary){const b=document.createElement('button');b.type='button';b.textContent=crossReviewLabel(r.executor);b.onclick=()=>crossReviewCopy(r,b);$('article').append(b)}
    if(typeof attachControls==='function')attachControls(r);
    $('dialog').showModal()
   };
@@ -341,18 +356,36 @@ function codexModelLabel(m){
  const slug=String(m&&m.slug||'');const name=String(m&&m.display_name||'').trim();
  return name&&name!==slug?name+' ('+slug+')':slug
 }
+function codexModelLevels(){
+ const sel=$('#cfgCodexModel');if(!sel||sel.value==='__custom__')return null;
+ const hit=codexModelCatalog.find(m=>m&&m.slug===sel.value);
+ const levels=hit&&Array.isArray(hit.reasoning_levels)?hit.reasoning_levels:[];
+ return hit&&levels.length?levels:null;
+}
+function syncCodexEffortUi(saved){
+ const sel=$('#cfgCodexEffort');if(!sel)return;
+ const levels=codexModelLevels();
+ const current=saved!==undefined&&saved!==null?String(saved):sel.value;
+ const {options:opts,supported}=codexReasoningOptions(levels,current);
+ sel.replaceChildren(...opts);
+ sel.value=current;
+ const hint=$('#cfgCodexModelReason');
+ if(hint){
+  if(levels){
+   let text='该模型支持推理档位：'+supported.join('、');
+   if(current&&!supported.includes(current))text+='；当前档位「'+current+'」不在支持列表中（已保留，不自动更改）';
+   hint.hidden=false;hint.textContent=text;
+  }else if(current&&!CODEX_EFFORTS.includes(current)){
+   hint.hidden=false;hint.textContent='当前档位「'+current+'」不在标准列表中（已保留）';
+  }else{hint.hidden=true;hint.textContent=''}
+ }
+}
 function syncCodexModelUi(){
  const sel=$('#cfgCodexModel');if(!sel)return;
  const custom=sel.value==='__custom__';
  const wrap=$('#cfgCodexModelCustomWrap');if(wrap)wrap.hidden=!custom;
  const hint=$('#cfgCodexModelHint');if(hint)hint.hidden=codexModelCatalog.length>0;
- const reason=$('#cfgCodexModelReason');
- if(reason){
-  const hit=codexModelCatalog.find(m=>m&&m.slug===sel.value);
-  const levels=hit&&Array.isArray(hit.reasoning_levels)?hit.reasoning_levels:[];
-  if(!custom&&sel.value&&levels.length){reason.hidden=false;reason.textContent='该模型支持推理档位：'+levels.join('、')+'（当前档位保持不变）'}
-  else{reason.hidden=true;reason.textContent=''}
- }
+ syncCodexEffortUi();
 }
 function renderCodexModelOptions(models,current){
  const sel=$('#cfgCodexModel');if(!sel)return;
@@ -363,14 +396,9 @@ function renderCodexModelOptions(models,current){
  sel.append(new Option('自定义模型名…','__custom__'));
  const known=codexModelCatalog.some(m=>m&&m.slug===cur);
  sel.value=cur&&!known?'__custom__':cur;
- const ci=$('#cfgCodexModelCustom');if(ci)ci.value=known?'':cur;
+ const ci=$('#cfgCodexModelCustom');if(ci){ci.value=known?'':cur;ci.oninput=syncCodexModelUi}
  sel.onchange=syncCodexModelUi;
  syncCodexModelUi();
-}
-function codexModelValue(){
- const sel=$('#cfgCodexModel');if(!sel)return '';
- if(sel.value==='__custom__'){const v=($('#cfgCodexModelCustom')?.value||'').trim();return v==='__custom__'?'':v}
- return sel.value==='__custom__'?'':sel.value;
 }
 async function sendHistory(payload){
  const res=await fetch('/history',{method:'POST',headers:{Authorization:'Bearer '+secret,'Content-Type':'application/json'},body:JSON.stringify(payload)});
@@ -390,7 +418,7 @@ async function load(){
   $('#stamp').textContent='上次更新 '+clock(data.now);
   renderVersionBar(data.version_info,data.runtime_status);
   if(data.runtime_status)renderConfigWarning(data.runtime_status.status,data.runtime_status.error,data.runtime_status.warning);
-  summary();listing()
+  renderHealth7d(data.health_7d);summary();listing()
  }catch(e){
   const msg=e&&e.friendly?e.message:(e&&e.name==='TypeError'?'无法连接本机服务（网络中断或桥接已停止）。':'数据读取失败，请检查本机进程、访问链接和任务权限。');
   const w=$('#warning');if(w){w.textContent=msg;w.hidden=false}
@@ -408,6 +436,7 @@ function flip(step){
 $('#prev').onclick=()=>flip(-1);$('#next').onclick=()=>flip(1);
 if($('#cfgSave'))$('#cfgSave').onclick=()=>{if(typeof saveConfig==='function')saveConfig()};
 if($('#cfgReload'))$('#cfgReload').onclick=()=>{if(typeof loadConfig==='function')loadConfig()};
+if($('#cfgProbeBtn'))$('#cfgProbeBtn').onclick=()=>{if(typeof probeChannels==='function')probeChannels()};
 if($('#updateBtn'))$('#updateBtn').onclick=()=>{if(typeof checkUpdate==='function')checkUpdate()};
 $('#interval').onchange=schedule;$('#refresh').onclick=()=>{if(tab===2&&typeof loadConfig==='function')loadConfig();else load()};selectTab(0);
 load();schedule();
@@ -433,12 +462,15 @@ async function loadConfig(keepMessage){
   if(cst){cst.textContent=cs.enabled===false?'已停用':cs.available?'可用':'未检测到';cst.className='badge '+(cs.enabled===false?'codexOff':cs.available?'codexOn':'codexMissing')}
   const cpath=$('#cfgCodexPath');if(cpath)cpath.textContent=cs.path||'未检测到 codex.exe';
   const csrc=$('#cfgCodexSource');if(csrc)csrc.textContent='来源：'+(cs.source||'missing');
-  const cwarn=$('#cfgCodexWarn');if(cwarn){cwarn.hidden=!cs.warning;cwarn.textContent=cs.warning||''}
+  const cwarn=$('#cfgCodexWarn');if(cwarn){
+    cwarn.hidden=!cs.warning;
+    cwarn.textContent=cs.source==='env'&&cs.enabled===false&&!cs.path?'环境已强制停用 Codex。修改 DSH_MCP_CODEX_EXE 后重启桥接才会生效。':cs.warning||''
+  }
   const ccfg=cfgData.config||{};
   const css=$('#cfgSaveSummary');if(css)css.checked=ccfg.save_result_summary!==false;
   const cen=$('#cfgCodexEnabled');if(cen)cen.checked=ccfg.codex_enabled!==false;
   renderCodexModelOptions(Array.isArray(cfgData.codex_models)?cfgData.codex_models:[],ccfg.codex_model||'');
-  const ce=$('#cfgCodexEffort');if(ce)ce.value=ccfg.codex_reasoning_effort||'';
+  syncCodexEffortUi(ccfg.codex_reasoning_effort||'');
   const ct=$('#cfgCodexTimeout');if(ct)ct.value=ccfg.codex_timeout_sec??0;
   const cx=$('#cfgCodexExe');if(cx)cx.value=ccfg.codex_exe||'';
   const ps=$('#cfgPreset');
@@ -470,14 +502,11 @@ async function loadConfig(keepMessage){
    tr.innerHTML='<td><input type="checkbox" class="qe" '+((q.enabled&&allowed)?'checked ':'')+(allowed?'':'disabled title="策略白名单已禁用" ')+'></td><td>'+healthDot(m.provider,m.model,cfgData)+'</td><td>'+esc(m.provider)+'</td><td>'+esc(m.model)+'</td><td>'+(allowed?'允许':'<span class="policyOff">策略禁用（不在白名单）</span>')+'</td><td><input type="number" class="qw" min="1" max="1000" style="width:90px" value="'+(q.weight||100)+'"></td><td><select class="qr" style="width:120px">'+opts.join('')+'</select></td>';
    tr.dataset.provider=m.provider;tr.dataset.model=m.model;tr.dataset.allowed=allowed?'1':'0';
   }
+  renderHealth7d(cfgData.health_7d||(data&&data.health_7d));
  }catch(e){$('#cfgStatus').textContent='配置读取失败：'+(e&&e.message?e.message:'请检查服务状态');}
 }
 async function saveConfig(){
- const queue=[];
- document.querySelectorAll('#cfgQueue tr').forEach(tr=>{
-  const cb=tr.querySelector('.qe');
-  queue.push({provider:tr.dataset.provider,model:tr.dataset.model,enabled:cb.disabled?false:cb.checked,weight:Math.max(1,Math.min(1000,parseInt(tr.querySelector('.qw').value,10)||100)),reasoningEffort:tr.querySelector('.qr').value.trim()});
- });
+ const queue=collectQueue();
  const followHost=$('#cfgFollowCwd')?$('#cfgFollowCwd').checked:false;
  const roots=(!followHost&&$('#cfgRoots'))?$('#cfgRoots').value.split(/\r?\n/).map(s=>s.trim()).filter(Boolean):undefined;
  const readBudget=budgetValue('#cfgReadBudget',100000);
@@ -518,5 +547,21 @@ async function checkUpdate(){
   renderUpdate({status:'offline',current_version:(data&&data.version_info&&data.version_info.bridge_version)||'',message:'无法连接本机服务（网络中断或桥接已停止）。',warning:'升级前请先结束在途任务；Windows 文件锁可能阻止替换文件；升级后请重启。',checked_at:0,cached:false,install_mode:'',upgrade_command:'',release_url:'https://github.com/xfx262866551/dsh-mcp/releases'});
  }finally{updateBusy=false;if(btn)btn.disabled=false}
 }
+async function probeChannels(){
+ const btn=$('#cfgProbeBtn');if(btn)btn.disabled=true;
+ const box=$('#cfgProbeResult');if(box)box.textContent='正在检测连通性…';
+ try{
+  const res=await fetch('/probe',{method:'POST',headers:{Authorization:'Bearer '+secret}});
+  const text=await res.text();let out=null;try{out=text?JSON.parse(text):null}catch{out=null}
+  if(!res.ok||!out||typeof out!=='object')throw Error((out&&(out.message||out.error))||('测连通失败（HTTP '+res.status+'）'));
+  renderProbeResult(out);
+ }catch(e){if(box)box.textContent='测连通失败：'+(e&&e.message?e.message:'请稍后重试')}
+ finally{if(btn)btn.disabled=false}
+}
 loadUpdate();
 </script></html>"""
+PAGE = (PAGE.replace("__ROOT_VARS_CSS__", ROOT_VARS_CSS)
+        .replace("__CODEX_CSS__", CODEX_CSS)
+        .replace("__HEALTH_CSS__", HEALTH_CSS)
+        .replace("__PROBE_CSS__", PROBE_CSS)
+        .replace("__SHARED_JS_HELPERS__", SHARED_JS_HELPERS))

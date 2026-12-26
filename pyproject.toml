@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "dsh-mcp"
-version = "2.1.0rc11"
+version = "2.1.0rc12"
 description = "Windows MCP bridge for DeepSeekRuntime"
 readme = "README.md"
 requires-python = ">=3.12"

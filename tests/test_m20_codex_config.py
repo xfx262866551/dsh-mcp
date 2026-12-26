@@ -268,6 +268,27 @@ class CodexWorkerTests(unittest.TestCase):
         self.assertEqual(result["reason"], "codex_disabled")
         self.assertEqual(result["executor"], "codex")
 
+    def test_environment_off_overrides_dashboard_and_stops_worker(self):
+        exe = self.make_exe("cfg")
+        cfg = {"codex_enabled": True, "codex_exe": str(exe)}
+        rules = policy.Policy((self.root,), providers=("only-dsh",))
+        for value in ("off", " OFF "):
+            with self.subTest(value=value), patch.dict(os.environ, {"DSH_MCP_CODEX_EXE": value}):
+                self.assertEqual(codex_worker.resolve_executable(str(exe)), (None, "env"))
+                self.assertFalse(codex_worker.permitted(rules, str(exe)))
+                status = codex_worker.status(cfg, rules)
+                self.assertFalse(status["enabled"])
+                self.assertFalse(status["available"])
+                self.assertEqual(status["source"], "env")
+                self.assertIn("DSH_MCP_CODEX_EXE", status["warning"])
+                with patch.object(codex_worker.subprocess, "Popen") as launch:
+                    result = codex_worker.run(
+                        exe, str(self.root), "review", [], policy.progress(),
+                        lambda p: None, lambda p: None, lambda: False,
+                        time.monotonic() + 5, 0, config=cfg)
+                    self.assertEqual(result["reason"], "codex_disabled")
+                    launch.assert_not_called()
+
     def test_resolve_executable_priority(self):
         cfg_exe = self.make_exe("cfg")
         env_exe = self.make_exe("env")
@@ -343,6 +364,23 @@ class CodexWorkerTests(unittest.TestCase):
 class CodexIntegrationTests(unittest.TestCase):
     setUp = test_m18.DualAssistants.setUp
     start = test_m18.DualAssistants.start
+
+    def test_environment_off_blocks_only_codex_before_dispatch(self):
+        exe = self.base / "codex.exe"
+        exe.write_bytes(b"stub")
+        runtime_config.save(self.home, {"codex_exe": str(exe)}, policy.Policy.load(self.home))
+        connect = test_m18.connect
+
+        def disabled(cmd, cwd, env, caps):
+            return connect(cmd, cwd, dict(env, DSH_MCP_CODEX_EXE=" OFF "), caps)
+
+        with patch.object(test_m18, "connect", disabled):
+            call = self.start(offline=False)
+        self.assertEqual(call("dsh_ready", **self.request)["reason"], "codex_disabled")
+        refused = call("dsh_delegate", goal="review", **self.request)
+        self.assertEqual(refused["reason"], "codex_disabled")
+        self.assertFalse((self.base / "reviews").exists())
+        self.assertTrue(call("dsh_ready", **self.sel)["ok"])
 
     def test_ready_exposes_live_config_and_disabled_refuses(self):
         marker = 'assert "--ephemeral" in sys.argv and "read-only" in sys.argv and "--ignore-user-config" in sys.argv'

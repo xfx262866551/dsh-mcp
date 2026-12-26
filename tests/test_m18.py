@@ -8,7 +8,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from dsh_mcp import codex_worker, policy, scope
+from dsh_mcp import codex_worker, dashboard, policy, scheduler, scope
 from ops.m0_package import build
 from ops.m0_probe import connect
 from ops.m7_trial import caller, make_home
@@ -113,11 +113,44 @@ print(json.dumps(dict(type="final",reason=dict(kind="completed"),sessionId="priv
         view = self.rpc("tools/call", dict(name="dsh_panel",arguments=dict(self.sel,task_id=job["task_id"])),80)
         data = call("dsh_view",code=view["_meta"]["viewCode"])
         self.assertEqual(data["jobs"][0]["executor"],"codex")
+        self.assertEqual(data["jobs"][0]["result_summary"], "")
+        with scheduler.journal(next(self.home.rglob("jobs.sqlite")).parent) as db:
+            row = json.loads(db.execute("SELECT data FROM jobs").fetchone()[0])
+            self.assertNotIn("result_summary", row)
         self.assertFalse(data["tasks"])
         page = call("dsh_read_events",**self.sel, run_id=result["run_id"])
         self.assertIn("progress", [e["kind"] for e in page["events"]])
         self.assertNotIn("codex result",str(page))
         self.assertFalse(call("dsh_follow",run_id=result["run_id"],scope_id=scope.scope_id("other",str(self.repo)))["ok"])
+
+    def test_codex_summary_only_in_originating_compatible_panel(self):
+        path = self.home / "mcp-bridge-policy.json"
+        rules = json.loads(path.read_text())
+        rules["memory_isolation"] = "compat"
+        path.write_text(json.dumps(rules))
+        call = self.start()
+        job = call("dsh_delegate", goal="review", **self.request)["jobs"][0]
+
+        def panel_summary():
+            view = self.rpc("tools/call", dict(name="dsh_panel", arguments=dict(
+                self.sel, task_id=job["task_id"])), 80)
+            data = call("dsh_view", code=view["_meta"]["viewCode"])
+            return data["jobs"][0]["result_summary"]
+
+        self.assertEqual(panel_summary(), "codex result")
+        store = next(self.home.rglob("jobs.sqlite")).parent
+        with scheduler.journal(store) as db:
+            row = json.loads(db.execute("SELECT data FROM jobs").fetchone()[0])
+            self.assertNotIn("result_summary", row)
+            self.assertNotIn("codex result", str(row))
+            row["result_summary"] = "legacy summary"
+            scheduler._save(db, row)
+        standalone = dashboard.snapshot(store, policy.Policy.load(self.home), job["task_id"],
+                                        self.repo, self.sel["scope_id"])
+        self.assertEqual(standalone["jobs"][0]["result_summary"], "")
+        self.assertEqual(panel_summary(), "codex result")
+        call = self.start()
+        self.assertEqual(panel_summary(), "")
 
     def test_dsh_without_codex(self):
         self.fake.unlink()

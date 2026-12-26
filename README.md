@@ -9,7 +9,7 @@
 
 [English](README.en.md) · [Releases](https://github.com/xfx262866551/dsh-mcp/releases) · [变更记录](CHANGELOG.md) · [贡献指南](CONTRIBUTING.md) · [安全说明](SECURITY.md) · [许可证](LICENSE)
 
-> 当前版本：`2.1.0rc11`（Antigravity 插件 `0.10.0`） · 开源协议：MIT
+> 当前版本：`2.1.0rc12`（Antigravity 插件 `0.10.1`） · 开源协议：MIT
 
 ---
 
@@ -17,7 +17,7 @@
 
 - **按需拉起，无需常驻桌面端**：通过 stdio 连接 MCP 客户端，任务执行时直接调用本地 DSH headless CLI。
 - **自主委派与并发调度**：Antigravity 插件提供 `dsh_ready`、`dsh_delegate`、`dsh_follow`，支持多只读目标并发、稳定 `task_id` 会话复用与目录冲突排队。
-- **实时控制台与模型权重队列**：Antigravity 内嵌「DSH 控制台」支持热更新权限模式、Superagent、会话/压缩模式、默认读写 token 预算、Codex 执行助手（开关、模型下拉选+自定义兜底、推理档位、超时与路径覆盖）及多服务商/模型权重队列（含健康状态点、耗时/静默秒数与失败自动顺延）；支持 `dsh-mcp dashboard --open` 自动复用插件配置一键在浏览器打开独立控制台，以及可选脱敏结果摘要留存（随回收站永久清除一并删除）。
+- **实时控制台与模型权重队列**：Antigravity 内嵌「DSH 控制台」支持热更新权限模式、Superagent、会话/压缩模式、默认读写 token 预算、Codex 执行助手（开关、模型下拉选+自定义兜底、推理档位、超时与路径覆盖）及多服务商/模型权重队列（含健康状态点、耗时/静默秒数与失败自动顺延）；支持 `dsh-mcp dashboard --open` 自动复用插件配置一键在浏览器打开独立控制台，以及可选的 DSH 托管任务摘要留存（随回收站永久清除一并删除）。
 - **安全边界默认只读**：独立本机策略文件控制授权目录、权限等级、测试套件与插件白名单，所有状态数据保存在 `DSH_HOME/mcp-bridge-dev` 下，不修改 DSH 原生配置。
 - **工程级进阶能力**：可选的 Git Worktree 并行隔离、有限自动纠错、本地成本路由、上下文压缩与严格任务级记忆隔离。
 - **开箱自检与安全升级**：内置 `dsh-mcp doctor` 环境诊断、`dsh-mcp --version` 版本核对、插件原地 `--upgrade` 升级与 `bundle_version.json` 版本错配告警；控制台版本栏可一键「检查更新」并给出对应安装方式的升级命令。
@@ -26,10 +26,13 @@
 
 使用包含双助手功能的完整插件。向反重力说明目标即可，例如“只用 Codex 评审 src/parser.py，给出边界用例”，或“用 DSH 修复问题，完成后让 Codex 只读复核改动文件”。反重力选择助手并验收。交叉审核由反重力分两次委派，可能产生两份用量。
 
+控制台「任务总览」详情抽屉与任务卡片对已完成且带结果摘要的作业提供 **「让 Codex 复审」/「让 DSH 复审」** 快捷按钮：仅复制一段带新 `request_id` 的独立只读复审指令，不自动调用模型，也不携带原会话或作业 ID；剪贴板不可用时显示可复制文本框。
+
 - `dsh_ready` 和 `dsh_delegate` 都传 `executor="codex"` 即可直达 Codex。省略或传 `"dsh"` 沿用 DSH。调用失败不会自动换助手。两端共用作业队列、目录冲突保护、`dsh_follow` 和 `dsh_get_task` 取消入口。任务总览可按助手名搜索。
 - Codex 只处理一次性只读目标。反重力通过 `goal` 和可选 `review_files` 发送获准的材料。最多 16 个项目相对路径，UTF-8 文件与目标合计上限 128 KiB。内容会发给 Codex 模型，禁止选择敏感材料。CLI 使用空临时目录，关闭 Shell、插件、应用、钩子、联网搜索和子助手。不能自行浏览仓库、改文件或续接 DSH 会话。`verify_files` 由桥接层检查，不会自动把内容交给模型。
-- 使用本机已登录的 Codex CLI。自动识别 PATH 中位于 `%LOCALAPPDATA%/OpenAI/Codex/bin` 下的 `codex.exe`。其他位置请在插件进程环境中设置 `DSH_MCP_CODEX_EXE` 为可信的绝对路径。策略含显式 DSH 服务商白名单时也须指定该路径。设为 `off` 并重启桥接即可关闭。就绪只检查可执行文件与策略，不探测账号。旧 CLI 缺少所需隔离参数时请升级。
+- 使用本机已登录的 Codex CLI。可在控制台指定可信的 `codex.exe` 绝对路径，未指定时依次检查 `DSH_MCP_CODEX_EXE`、PATH 和本机安装目录。策略含显式 DSH 服务商白名单时须指定可信路径。关闭面板开关可停用 Codex。将 `DSH_MCP_CODEX_EXE` 设为 `off` 并重启桥接会强制停用，面板路径和开关都不能覆盖它。就绪只检查可执行文件与策略，不探测账号。旧 CLI 缺少所需隔离参数时请升级。
 - Codex 使用自身登录和默认模型，不读取 DSH 模型队列。使用只读软预算，按终态返回的非缓存用量告警，无法保证硬上限。结果文本仅在当前桥接进程内可取，重启后保留作业状态及用量。历史会话和回收站只管理 DSH 托管会话。相同请求会复用作业，文件变更后需要新审核时请指定新的 `request_id`。
+- 启用摘要时，兼容模式下非临时 DSH 作业可保存最多 2000 个脱敏字符。Codex 和临时 DSH 的新摘要只用于当前桥接进程的内嵌复审，独立控制台和重启后的进程无法读取。严格隔离不保存新摘要，也不显示摘要。旧版临时摘要不再展示，升级不会删除历史数据。
 
 ## 环境要求
 
@@ -50,6 +53,8 @@ git clone https://github.com/xfx262866551/dsh-mcp.git
 cd dsh-mcp
 python -m pip install .
 ```
+
+也可使用一键脚本（PowerShell 5.1）：`ops/install.ps1`（`powershell -ExecutionPolicy Bypass -File .\ops\install.ps1`），支持 `-PluginDir`、`-Wheel`、`-NoPlugin` 与 `-OpenDashboard`；脚本不触碰 2.0 正式版路径（`%USERPROFILE%\.dsh\mcp-bridge`、`%USERPROFILE%\.local\dsh_mcp_server.py`）与 Antigravity 主 `mcp_config.json`。
 
 ### 2. 环境自检
 
@@ -73,7 +78,7 @@ python -m dsh_mcp doctor --probe --save
 python -m ops.m0_package <目标插件目录>
 ```
 
-1. 将生成的 `0.10.0` 插件目录放入 Antigravity 客户端插件目录（完整插件也可直接从 Releases 下载 `dsh-mcp-antigravity-plugin.zip` 解压使用，依赖宿主 `PATH` 中的 Python 3.12+）。
+1. 将生成的 `0.10.1` 插件目录放入 Antigravity 客户端插件目录（完整插件也可直接从 Releases 下载 `dsh-mcp-antigravity-plugin.zip` 解压使用，依赖宿主 `PATH` 中的 Python 3.12+）。
 2. 打开左侧 **「DSH 控制台 → 实时配置」**，核对生效权限、工具模式、授权目录、模型权重和预算，再点击 **「保存并立即生效」**。
 3. 新开对话直接描述目标即可：纯问答或 1–2 行极小改动直接处理，多文件读写、排查、重构、测试与构建默认先调用 `dsh_ready` 再 `dsh_delegate`。
 
@@ -144,6 +149,8 @@ python -m ops.m0_package <目标插件目录>
 python -m pip install -U .
 python -m ops.m0_package <现有插件目录> --upgrade
 ```
+
+一键升级（PowerShell 5.1）：`ops/upgrade.ps1`（`powershell -ExecutionPolicy Bypass -File .\ops\upgrade.ps1`），支持 `-PluginDir`、`-Wheel`、`-BackupDir` 与 `-Force`。脚本会先备份 `tasks.sqlite`、`jobs.sqlite` 与 `mcp-bridge-policy.json`（存在则拷），再升级 Python 包并执行 `python -m ops.m0_package <插件目录> --upgrade`，保留自定义 `env`/`args`/`command`，绝不触碰 2.0 正式版。
 
 - `--upgrade` 仅更新插件自有文件（`plugin.json`、`hooks.json`、`context.py`、`serve.py`、`mcp.json`、`bundle_version.json`、`skills/`、`dsh_mcp/`），保留你在插件目录中自建的其他文件；若目标目录不是 DSH 插件目录会直接拒绝。
 - 请先结束在途任务再升级，完成后重启客户端；若插件内 `dsh_mcp` 副本版本与已安装包不一致，`dsh-mcp doctor` 会给出 `plugin_version_mismatch` 警告。

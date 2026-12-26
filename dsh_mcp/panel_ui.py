@@ -1,18 +1,11 @@
 """MCP App views reuse the dashboard layout and never contact the HTTP server."""
 from .dashboard_ui import PAGE
+from .ui_shared import PANEL_LAYOUT_CSS
 from . import PLUGIN_VERSION
 
 STYLE = """
 <style>
-body{overflow-wrap:anywhere}main{margin:14px auto;width:94%}
-#link{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:12px 3%;background:#e4f3f2}
-#link input{width:205px;max-width:100%;font-family:monospace}#link span{font-size:12px}
-#card{margin:0;padding:14px;border-radius:8px}
-#card strong{font-size:18px}#card .row{justify-content:space-between}
-#card meter{width:100%}#card p{margin:8px 0}
-textarea{width:100%;min-height:86px;background:inherit;color:inherit;border:1px solid #8594ab;border-radius:6px;padding:9px}
-#action{margin-top:20px}#action button{margin:6px 0}#feedback{color:#13766c}
-#updatePane a{color:inherit}
+__PANEL_LAYOUT_CSS__
 :root[data-theme=dark]{color-scheme:dark;--bg:#111b29;--fg:#edf4ff;--card:#1c2c40;--line:#33455d;--muted:#b8cbe1;--header:#0d1725;--soft:#162438;--hover:#244356;--warn-bg:#3a2a12;--warn-fg:#ffd08a;--warn-line:#d8a72b;--grid:#33455d}
 [data-theme=dark] body,[data-theme=dark] th{background:#111b29;color:#edf4ff}
 [data-theme=dark] :is(section,dialog,.hole,button,select,input){background:#1c2c40;color:#edf4ff;border-color:#38516d}
@@ -33,6 +26,9 @@ textarea{width:100%;min-height:86px;background:inherit;color:inherit;border:1px 
 [data-theme=dark] #cfgCodexStatus code{background:#162438;border-color:#38516d}
 [data-theme=dark] #cfgCodexWarn{color:#ffd08a}
 [data-theme=dark] #cfgCodexModelHint,[data-theme=dark] #cfgCodexModelReason{color:#b8cbe1}
+[data-theme=dark] #cfgChannelBar{background:#162438;border-color:#33455d}
+[data-theme=dark] .probeBadge{background:#25374d;color:#b8cbe1}
+[data-theme=dark] .probeBadge.probe-ok,[data-theme=dark] .probeBadge.probe-available,[data-theme=dark] .probeBadge.probe-reachable{background:#163b38;color:#8ef0df}
 @media(max-width:600px){
  .bar span{white-space:nowrap;bottom:-20px;font-size:10px}.graphs{padding-bottom:30px}
  .stats div{padding:0 8px}.stats strong{font-size:20px}
@@ -42,7 +38,7 @@ textarea{width:100%;min-height:86px;background:inherit;color:inherit;border:1px 
  .filters{padding:14px}.filters input{width:96%}.split{flex-wrap:wrap}
 }
 </style>
-"""
+""".replace("__PANEL_LAYOUT_CSS__", PANEL_LAYOUT_CSS)
 
 LINK = """
 <div id="link"><span id="hint">请在对话中打开 DSH 面板，再输入查看码。</span>
@@ -69,6 +65,7 @@ function resize(){
   if(inline&&ready)send({method:'ui/notifications/size-changed',params:{height:$('dialog').open?760:Math.max(145,Math.ceil(document.body.getBoundingClientRect().height)+4)}})
 }
 function clearView(){
+  document.querySelectorAll('dialog[data-cross-review]').forEach(box=>box.close());
   chosen.clear();$('#historyMsg').textContent='';epoch++;page=0;code='';data=null;busy=false;$('dialog').close();$('main').hidden=inline;
   $('#card').hidden=true;$('#link').hidden=!inline;$('#code').value='';$('#code').type='password';
   $('#bind').hidden=false;$('#reveal').hidden=true;$('#reveal').textContent='显示查看码';
@@ -112,9 +109,11 @@ function showCard(r){
   card.innerHTML='<div class="row"><strong>'+(r.executor==='codex'?'Codex':'DSH')+' · '+esc(r.task)+'</strong><b'+(over?' style="color:#b45309"':'')+'>'+esc(over?'已完成（超预算）':(labels.get(r.status)||'未知'))+'</b></div>'+
     '<p>'+fmt(r.steps)+' 步　'+fmt(r.tools)+' 次工具调用　'+fmt(r.total)+(r.partial?'*':'')+' Token</p>'+
     (r.budget&&r.net!=null?'<meter min="0" max="'+r.budget+'" value="'+r.net+'"></meter>':'')+
-    '<small>更新于 '+clock(data.now)+'　耗时 '+elapsed+' 秒'+(silent!=null?'　静默 '+silent+' 秒':'')+'</small>　<button>详情</button>'+
+    '<small>更新于 '+clock(data.now)+'　耗时 '+elapsed+' 秒'+(silent!=null?'　静默 '+silent+' 秒':'')+'</small>　<button data-detail>详情</button>'+
+    (r.status==='completed'&&r.result_summary?' <button type="button" id="crossReviewBtn">'+crossReviewLabel(r.executor)+'</button>':'')+
     (r.result_summary?'<p class="resultSummary">结果摘要：'+esc(r.result_summary)+'</p>':'');
-  $('section#card button').onclick=()=>$('tbody tr')?.click();resize()
+  $('section#card button[data-detail]').onclick=()=>$('tbody tr')?.click();
+  const crossBtn=$('#crossReviewBtn');if(crossBtn)crossBtn.onclick=()=>crossReviewCopy(r,crossBtn);resize()
 }
 async function sendHistory(payload){
  return tool('dsh_control',{code,job_id:'',action:'history',instructions:JSON.stringify(payload),confirmed:true})
@@ -133,7 +132,7 @@ async function load(){
     $('#stamp').textContent='上次更新 '+clock(data.now);$('main').hidden=inline;
     renderVersionBar(data.version_info,data.runtime_status);
     if(data.runtime_status)renderConfigWarning(data.runtime_status.status,data.runtime_status.error,data.runtime_status.warning);
-    listing();if(inline)showCard(data.jobs[0]);else summary()
+    renderHealth7d(data.health_7d);listing();if(inline)showCard(data.jobs[0]);else summary()
   }catch(e){
     if(stamp===epoch){clearView();$('#hint').textContent='无法连接：'+(e&&e.message&&e.message!=='scope'?e.message:'请在原对话中重新打开面板或检查配置。')}
   }finally{if(stamp===epoch)busy=false}
@@ -181,12 +180,15 @@ function renderConfigRows(cfgData){
   if(cst){cst.textContent=cs.enabled===false?'已停用':cs.available?'可用':'未检测到';cst.className='badge '+(cs.enabled===false?'codexOff':cs.available?'codexOn':'codexMissing')}
   const cpath=$('#cfgCodexPath');if(cpath)cpath.textContent=cs.path||'未检测到 codex.exe';
   const csrc=$('#cfgCodexSource');if(csrc)csrc.textContent='来源：'+(cs.source||'missing');
-  const cwarn=$('#cfgCodexWarn');if(cwarn){cwarn.hidden=!cs.warning;cwarn.textContent=cs.warning||''}
+  const cwarn=$('#cfgCodexWarn');if(cwarn){
+    cwarn.hidden=!cs.warning;
+    cwarn.textContent=cs.source==='env'&&cs.enabled===false&&!cs.path?'环境已强制停用 Codex。修改 DSH_MCP_CODEX_EXE 后重启桥接才会生效。':cs.warning||''
+  }
   const ccfg=cfgData.config||{};
   const css=$('#cfgSaveSummary');if(css)css.checked=ccfg.save_result_summary!==false;
   const cen=$('#cfgCodexEnabled');if(cen)cen.checked=ccfg.codex_enabled!==false;
   renderCodexModelOptions(Array.isArray(cfgData.codex_models)?cfgData.codex_models:[],ccfg.codex_model||'');
-  const ce=$('#cfgCodexEffort');if(ce)ce.value=ccfg.codex_reasoning_effort||'';
+  syncCodexEffortUi(ccfg.codex_reasoning_effort||'');
   const ct=$('#cfgCodexTimeout');if(ct)ct.value=ccfg.codex_timeout_sec??0;
   const cx=$('#cfgCodexExe');if(cx)cx.value=ccfg.codex_exe||'';
   const ps=$('#cfgPreset');
@@ -218,6 +220,7 @@ function renderConfigRows(cfgData){
     tr.innerHTML='<td><input type="checkbox" class="qe" '+((q.enabled&&allowed)?'checked ':'')+(allowed?'':'disabled title="策略白名单已禁用" ')+'></td><td>'+healthDot(m.provider,m.model,cfgData)+'</td><td>'+esc(m.provider)+'</td><td>'+esc(m.model)+'</td><td>'+(allowed?'允许':'<span class="policyOff">策略禁用（不在白名单）</span>')+'</td><td><input type="number" class="qw" min="1" max="1000" style="width:90px" value="'+(q.weight||100)+'"></td><td><select class="qr" style="width:120px">'+opts.join('')+'</select></td>';
     tr.dataset.provider=m.provider;tr.dataset.model=m.model;tr.dataset.allowed=allowed?'1':'0';
   }
+  renderHealth7d(cfgData.health_7d||(data&&data.health_7d));
 }
 async function loadConfig(keepMessage){
   if(!ready)return;
@@ -232,11 +235,7 @@ async function loadConfig(keepMessage){
 }
 async function saveConfig(){
   if(!ready)return;
-  const queue=[];
-  document.querySelectorAll('#cfgQueue tr').forEach(tr=>{
-    const cb=tr.querySelector('.qe');
-    queue.push({provider:tr.dataset.provider,model:tr.dataset.model,enabled:cb.disabled?false:cb.checked,weight:Math.max(1,Math.min(1000,parseInt(tr.querySelector('.qw').value,10)||100)),reasoningEffort:tr.querySelector('.qr').value.trim()});
-  });
+  const queue=collectQueue();
   const followHost=$('#cfgFollowCwd')?$('#cfgFollowCwd').checked:false;
   const roots=(!followHost&&$('#cfgRoots'))?$('#cfgRoots').value.split(/\r?\n/).map(s=>s.trim()).filter(Boolean):undefined;
   const readBudget=budgetValue('#cfgReadBudget',100000);
@@ -261,6 +260,17 @@ async function checkUpdate(){
   }catch(e){
     renderUpdate({status:'error',current_version:(data&&data.version_info&&data.version_info.bridge_version)||'',message:'检查更新失败：'+(e&&e.message?e.message:'服务不可用'),warning:'升级前请先结束在途任务；Windows 文件锁可能阻止替换文件；升级后请重启。',checked_at:0,cached:false,install_mode:'',upgrade_command:'',release_url:'https://github.com/xfx262866551/dsh-mcp/releases'});
   }finally{updateBusy=false;if(btn)btn.disabled=false}
+}
+async function probeChannels(){
+  if(!ready)return;
+  const btn=$('#cfgProbeBtn');if(btn)btn.disabled=true;
+  const box=$('#cfgProbeResult');if(box)box.textContent='正在检测连通性…';
+  try{
+    const res=await tool('dsh_runtime_config',{action:'probe'});
+    if(!res||res.ok===false)throw Error(res?.message||res?.error||'测连通失败');
+    renderProbeResult(res);
+  }catch(e){if(box)box.textContent='测连通失败：'+(e&&e.message?e.message:'请稍后重试')}
+  finally{if(btn)btn.disabled=false}
 }
 async function init(){
  clearView();$('header').hidden=inline;

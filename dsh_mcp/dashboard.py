@@ -7,11 +7,14 @@ import os
 from pathlib import Path
 import re
 import secrets
+import shutil
+import socket
 import sqlite3
 import time
+from urllib.parse import urlparse
 import webbrowser
 
-from . import __version__, discovery, history, policy, runtime_config, scope, updates, version_info
+from . import __version__, codex_worker, discovery, history, policy, runtime_config, scope, updates, version_info
 from .dashboard_ui import PAGE
 
 LIMIT = 500
@@ -100,18 +103,29 @@ def _row_attempts(row):
     return []
 
 
-def provider_health(rows, cooling=None):
+def provider_health(rows, cooling=None, window_days=None, now=None):
     """Recent per provider/model health derived from job attempt records."""
     cooling_keys, cooling_providers = _cooling_keys(cooling)
+    cutoff = None
+    if (isinstance(window_days, (int, float)) and not isinstance(window_days, bool)
+            and window_days > 0):
+        reference = now if isinstance(now, (int, float)) and not isinstance(now, bool) else time.time()
+        cutoff = float(reference) - float(window_days) * 86400
     timed = []
     for index, row in enumerate(rows or []):
         if not isinstance(row, dict):
             continue
         stamp = row.get("finished_at") or row.get("started_at") or row.get("ts")
+        if (cutoff is not None and isinstance(stamp, (int, float))
+                and not isinstance(stamp, bool) and stamp < cutoff):
+            continue
         order = stamp if isinstance(stamp, (int, float)) and not isinstance(stamp, bool) else index
         timed.append((order, index, row))
     timed.sort(key=lambda item: (item[0], item[1]))
     stats = {}
+    total_ok = total_fail = 0
+    elapsed_total = 0.0
+    elapsed_count = 0
 
     def bucket(key):
         return stats.setdefault(key, dict(ok_count=0, fail_count=0, elapsed_total=0.0,
@@ -129,14 +143,18 @@ def provider_health(rows, cooling=None):
             ok = attempt.get("ok")
             if ok is True:
                 item["ok_count"] += 1
+                total_ok += 1
                 item["last_ok"] = True
             elif ok is False:
                 item["fail_count"] += 1
+                total_fail += 1
                 item["last_ok"] = False
             elapsed = attempt.get("elapsed_sec", attempt.get("elapsed"))
             if isinstance(elapsed, (int, float)) and not isinstance(elapsed, bool):
                 item["elapsed_total"] += max(0.0, float(elapsed))
                 item["elapsed_count"] += 1
+                elapsed_total += max(0.0, float(elapsed))
+                elapsed_count += 1
             error = attempt.get("error")
             if isinstance(error, str) and error.strip():
                 item["last_error"] = policy.scrub(
@@ -163,7 +181,284 @@ def provider_health(rows, cooling=None):
             "avg_elapsed_sec": avg,
             "last_error": item["last_error"],
         }
+    if window_days is not None:
+        samples = total_ok + total_fail
+        ranked = []
+        for key, item in health.items():
+            count = item["ok_count"] + item["fail_count"]
+            if count:
+                ranked.append((-(item["ok_count"] / count), -item["ok_count"],
+                               item["avg_elapsed_sec"], key))
+        health["window_days"] = int(window_days)
+        health["summary"] = {
+            "total_ok": total_ok,
+            "total_fail": total_fail,
+            "success_rate": round(100.0 * total_ok / samples, 2) if samples else 0,
+            "avg_elapsed_sec": round(elapsed_total / elapsed_count, 2) if elapsed_count else 0,
+            "top_provider": min(ranked)[3] if ranked else None,
+        }
     return health
+
+
+def health_7d(store, now=None):
+    """Seven-day channel health summary from the local job journal (read-only)."""
+    rows = []
+    if store:
+        try:
+            for row, _ in records(store, "jobs", "", "", "", False):
+                if isinstance(row, dict):
+                    rows.append(row)
+        except Exception:
+            rows = []
+    return provider_health(rows, None, window_days=7, now=now)
+
+
+PROBE_TIMEOUT = 2.0
+
+
+def _probe_home(home):
+    if home is not None:
+        return Path(home)
+    configured = os.environ.get("DSH_HOME")
+    if configured:
+        return Path(configured)
+    return Path.home() / ".dsh"
+
+
+def _probe_reason(exc):
+    text = str(exc) if exc is not None else ""
+    text = policy.scrub(text).replace("\r", " ").replace("\n", " ")
+    text = re.sub(r"(?i)\bhttps?://[^\s]+", "<endpoint>", text)
+    text = re.sub(r"(?i)(?:[a-z]:\\[^\s]+|/(?:[^\s/]+/){2,}[^\s]+)", "<path>", text)
+    return text.strip()[:120] or "unreachable"
+
+
+def _provider_endpoints(home):
+    """Collect only configured baseURL strings; never read credentials or auth fields."""
+    endpoints = {}
+    if home is None:
+        return endpoints
+    try:
+        from . import capabilities
+        patch = Path(home) / "profiles" / "desktop" / "cordis.patch.yml"
+        raw = capabilities.read(patch, 524288)
+        for item in capabilities.entries(raw):
+            if not isinstance(item, dict) or item.get("id") != "llm-pi-ai":
+                continue
+            providers = (item.get("config") or {}).get("providers") or {}
+            if not isinstance(providers, dict):
+                continue
+            for pid, pcfg in providers.items():
+                if not isinstance(pid, str) or not isinstance(pcfg, dict):
+                    continue
+                url = pcfg.get("baseURL") or pcfg.get("baseUrl") or pcfg.get("endpoint")
+                if isinstance(url, str) and url.strip():
+                    endpoints[pid] = url.strip()
+                else:
+                    endpoints.setdefault(pid, "")
+    except Exception:
+        pass
+    return endpoints
+
+
+def _config_providers(config):
+    providers = []
+    if not isinstance(config, dict):
+        return providers
+    sources = [config]
+    if isinstance(config.get("config"), dict):
+        sources.insert(0, config["config"])
+    for source in sources:
+        queue = source.get("queue")
+        if isinstance(queue, list):
+            for item in queue:
+                if isinstance(item, dict):
+                    pid = item.get("provider")
+                    if isinstance(pid, str) and pid and pid not in providers:
+                        providers.append(pid)
+        configured = source.get("providers")
+        if isinstance(configured, dict):
+            for pid in configured:
+                if isinstance(pid, str) and pid and pid not in providers:
+                    providers.append(pid)
+        elif isinstance(configured, list):
+            for item in configured:
+                pid = item.get("provider") or item.get("id") if isinstance(item, dict) else item
+                if isinstance(pid, str) and pid and pid not in providers:
+                    providers.append(pid)
+        discovered = source.get("discovered")
+        if isinstance(discovered, list):
+            for item in discovered:
+                pid = item.get("provider") if isinstance(item, dict) else None
+                if isinstance(pid, str) and pid and pid not in providers:
+                    providers.append(pid)
+    return providers
+
+
+def _config_endpoints(config):
+    endpoints = {}
+    if not isinstance(config, dict):
+        return endpoints
+    sources = [config]
+    if isinstance(config.get("config"), dict):
+        sources.append(config["config"])
+    for source in sources:
+        configured = source.get("providers")
+        items = []
+        if isinstance(configured, dict):
+            items = [(pid, pcfg) for pid, pcfg in configured.items()]
+        elif isinstance(configured, list):
+            items = [(item.get("provider") or item.get("id"), item)
+                     for item in configured if isinstance(item, dict)]
+        for pid, pcfg in items:
+            if not isinstance(pid, str) or not isinstance(pcfg, dict):
+                continue
+            url = pcfg.get("baseURL") or pcfg.get("baseUrl") or pcfg.get("endpoint")
+            if isinstance(url, str) and url.strip():
+                endpoints[pid] = url.strip()
+    return endpoints
+
+
+def _probe_endpoint(url, timeout=PROBE_TIMEOUT):
+    try:
+        parsed = urlparse(url)
+        scheme = parsed.scheme.lower()
+        host = parsed.hostname
+        if scheme not in ("http", "https") or not host:
+            return {"status": "unreachable", "reason": "invalid_endpoint"}
+        port = parsed.port or (443 if scheme == "https" else 80)
+    except ValueError:
+        return {"status": "unreachable", "reason": "invalid_endpoint"}
+    started = time.monotonic()
+    try:
+        with socket.create_connection((host, port), timeout=min(float(timeout), PROBE_TIMEOUT)):
+            pass
+    except Exception as exc:
+        return {"status": "unreachable", "reason": _probe_reason(exc),
+                "host": host, "port": port}
+    return {"status": "reachable", "latency_ms": int((time.monotonic() - started) * 1000),
+            "host": host, "port": port}
+
+
+def _probe_cli_node():
+    env = os.environ
+    try:
+        saved = discovery.read_selection(Path.home()) or {}
+    except Exception:
+        saved = {}
+    suffix = discovery.SUFFIX
+
+    def first_file(candidates):
+        for source, value in candidates:
+            if not isinstance(value, str) or not value.strip():
+                continue
+            try:
+                path = Path(value)
+                if path.is_file():
+                    return source
+            except (OSError, ValueError, TypeError):
+                continue
+        return "missing"
+
+    root_env = env.get("DSH_MCP_ROOT") or saved.get("DSH_MCP_ROOT")
+    cli_candidates = [
+        ("env", env.get("DSH_MCP_CLI_JS")), ("saved", saved.get("DSH_MCP_CLI_JS")),
+        ("root", str(Path(root_env) / suffix) if root_env else ""),
+        ("path", shutil.which("dsh-cli.cjs") or ""),
+    ]
+    node_candidates = [
+        ("env", env.get("DSH_MCP_NODE")), ("saved", saved.get("DSH_MCP_NODE")),
+        ("path", shutil.which("node.exe") or ""), ("path", shutil.which("node") or ""),
+    ]
+    cli_source = first_file(cli_candidates)
+    node_source = first_file(node_candidates)
+    return ({"status": "ok" if cli_source != "missing" else "missing", "source": cli_source},
+            {"status": "ok" if node_source != "missing" else "missing", "source": node_source})
+
+
+def probe_channels(home=None, config=None, rules=None):
+    """Lightweight read-only channel liveness probe; never calls a model or returns credentials."""
+    flat = {}
+    if isinstance(config, dict):
+        flat = config["config"] if isinstance(config.get("config"), dict) else config
+    elif home is not None:
+        try:
+            active_rules = rules if rules is not None else policy.Policy.load(home)
+            loaded, _status, _error, _warning = runtime_config.load_report(home, active_rules)
+            if isinstance(loaded, dict):
+                flat = loaded
+        except Exception:
+            flat = {}
+    try:
+        codex_info = codex_worker.status(flat, rules)
+    except Exception:
+        codex_info = {"enabled": True, "available": False, "source": "missing",
+                      "mode": "read-only-ephemeral", "warning": "Codex status is unavailable"}
+    if codex_info.get("available"):
+        codex_status = "available"
+    elif codex_info.get("enabled") is False:
+        codex_status = "disabled"
+    else:
+        codex_status = "unavailable"
+    codex_channel = {
+        "channel": "codex",
+        "status": codex_status,
+        "enabled": bool(codex_info.get("enabled", True)),
+        "available": bool(codex_info.get("available")),
+        "source": str(codex_info.get("source") or "missing"),
+        "mode": str(codex_info.get("mode") or ""),
+    }
+    if codex_info.get("warning"):
+        codex_channel["warning"] = policy.scrub(str(codex_info["warning"]))[:200]
+    home_path = _probe_home(home)
+    try:
+        home_ok = home_path.is_dir()
+    except (OSError, ValueError):
+        home_ok = False
+    cli, node = _probe_cli_node()
+    endpoints = _provider_endpoints(home_path)
+    provider_config = config if isinstance(config, dict) else flat
+    endpoints.update(_config_endpoints(provider_config))
+    providers = _config_providers(provider_config)
+    for pid in endpoints:
+        if pid not in providers:
+            providers.append(pid)
+    results = []
+    for pid in providers:
+        entry = {"provider": pid}
+        url = endpoints.get(pid)
+        if not url:
+            entry.update(status="configured", reason="no_endpoint")
+        else:
+            entry.update(_probe_endpoint(url))
+        results.append(entry)
+    issues = []
+    if not home_ok:
+        issues.append("home_missing")
+    if cli["status"] != "ok":
+        issues.append("cli_missing")
+    if node["status"] != "ok":
+        issues.append("node_missing")
+    if any(item.get("status") == "unreachable" for item in results):
+        issues.append("provider_unreachable")
+    if not home_ok:
+        dsh_status = "unavailable"
+    elif issues:
+        dsh_status = "degraded"
+    else:
+        dsh_status = "ok"
+    dsh_channel = {
+        "channel": "dsh",
+        "status": dsh_status,
+        "home": {"status": "ok" if home_ok else "missing"},
+        "cli": cli,
+        "node": node,
+        "providers": results,
+    }
+    if issues:
+        dsh_channel["detail"] = ",".join(issues)
+    return {"ok": True, "probed_at": int(time.time()),
+            "channels": {"codex": codex_channel, "dsh": dsh_channel}}
 
 
 def records(store, table, wanted="", tag="", job="", rank=False):
@@ -250,7 +545,7 @@ def selection(rules, task, folder, tag, plugin):
 
 
 def snapshot(store, rules, task="", folder=None, tag="", *, plugin=False, job="", controls=None,
-             page=0, home=None, view="", cooling=None):
+             page=0, home=None, view="", cooling=None, temporary_summary=None):
     if type(page) is not int or not 0 <= page <= 999999:
         raise ValueError("invalid page")
     strict = rules.memory_isolation == "strict"
@@ -296,9 +591,15 @@ def snapshot(store, rules, task="", folder=None, tag="", *, plugin=False, job=""
                 elapsed = (round(max(0, finished - started), 2)
                            if isinstance(started, (int, float)) and isinstance(finished, (int, float))
                            and not isinstance(started, bool) and not isinstance(finished, bool) else 0)
-                raw_summary = row.get("result_summary")
-                summary = (policy.scrub(raw_summary)[:2000]
-                           if isinstance(raw_summary, str) and not strict else "")
+                # Ignore legacy temporary summaries on disk, even after a restart.
+                raw_summary = ""
+                if not strict and status == "completed":
+                    if row.get("temporary") or row.get("executor") == "codex":
+                        if temporary_summary is not None:
+                            raw_summary = temporary_summary(row["job_id"])
+                    else:
+                        raw_summary = row.get("result_summary")
+                summary = policy.scrub(raw_summary)[:2000] if isinstance(raw_summary, str) else ""
                 item.update(executor=row.get("executor", "dsh"), id=policy.scrub(row["job_id"])[:64], status=row["status"],
                             at=int(row["started_at"]), end=int(row.get("finished_at") or 0),
                             total=number(usage.get("totalTokens")), net=number(policy.budget_tokens(usage)),
@@ -322,6 +623,7 @@ def snapshot(store, rules, task="", folder=None, tag="", *, plugin=False, job=""
             result[table].append(item)
     resolved_home = Path(home) if home is not None else _infer_home(store)
     result["health"] = provider_health(job_rows, cooling)
+    result["health_7d"] = provider_health(job_rows, cooling, window_days=7, now=result["now"])
     result["version_info"] = _version_summary(home=resolved_home)
     result["runtime_status"] = _runtime_status(resolved_home, rules)
     return result
@@ -407,7 +709,7 @@ def _discover_desktop_models(home):
 
 
 def server(read, config_get=None, config_save=None, version_get=None,
-           update_get=None, update_check=None, history_change=None):
+           update_get=None, update_check=None, history_change=None, probe=None):
     secret = secrets.token_urlsafe(32)
     if version_get is None:
         def version_get():
@@ -418,6 +720,9 @@ def server(read, config_get=None, config_save=None, version_get=None,
     if update_check is None:
         def update_check():
             return updates.check_for_updates(__version__, force=True)
+    if probe is None:
+        def probe():
+            return probe_channels()
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -515,6 +820,21 @@ def server(read, config_get=None, config_save=None, version_get=None,
                                                  "error": "unavailable",
                                                  "message": "Update check failed"})
                 return self._send_json(200, data)
+            if self.path == "/probe":
+                self._discard_body()
+                if not self._check_origin_auth(need_auth=True):
+                    return self._send_json(403, {"ok": False, "status": "error",
+                                                 "error": "forbidden",
+                                                 "message": "Same-origin token required"})
+                try:
+                    data = probe()
+                    if not isinstance(data, dict):
+                        raise ValueError("invalid response")
+                except Exception:
+                    return self._send_json(503, {"ok": False, "status": "error",
+                                                 "error": "unavailable",
+                                                 "message": "Channel probe failed"})
+                return self._send_json(200, data)
             if not self._check_origin_auth(need_auth=True):
                 self._discard_body()
                 return self.send_error(403)
@@ -581,6 +901,7 @@ def main(argv):
                                        error=snap.get("error", ""),
                                        warning=snap.get("warning", ""),
                                        budget_mode=snap.get("budget_mode", "limited"))
+        snap["health_7d"] = health_7d(store)
         return snap
 
     def config_save(raw):
@@ -592,6 +913,10 @@ def main(argv):
         runtime_config.save(env.home, raw, rules)
         return {"ok": True, **config_get()}
 
+    def probe():
+        rules = policy.Policy.load(env.home)
+        return probe_channels(home=env.home, rules=rules)
+
     try:
         read()
     except policy.Denied:
@@ -599,7 +924,8 @@ def main(argv):
     except (OSError, sqlite3.Error, ValueError, KeyError, TypeError):
         parser.error("Cannot read local job data. Check your DSH environment and database version.")
     http, url = server(read, config_get=config_get, config_save=config_save,
-                       version_get=version_get, update_get=update_get, update_check=update_check, history_change=history_change)
+                       version_get=version_get, update_get=update_get, update_check=update_check,
+                       history_change=history_change, probe=probe)
     banner_version = version_info.collect_version_info(home=env.home, cli=env.cli)
     with http:
         print(f"DSH dashboard | bridge v{banner_version.get('bridge_version')} · "

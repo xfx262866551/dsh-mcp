@@ -1,6 +1,6 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
   "name": "dsh-delegate",
-  "version": "0.10.0",
+  "version": "0.10.1",
   "description": "Delegate to DeepSeek Harness or run independent read-only Codex reviews under Antigravity."
 }

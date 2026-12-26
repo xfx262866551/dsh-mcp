@@ -81,6 +81,7 @@ class Views:
         b = self.bridge
         return dashboard.snapshot(b._STORE, b.POLICY, task, folder, tag,
                                   plugin=True, job=job, controls=actions, view=code,
+                                  temporary_summary=getattr(b, "_temporary_summary", None),
                                   page=0 if job else page, home=getattr(b, "DSH_HOME", None))
 
     def history_change(self, code, body):
@@ -222,6 +223,7 @@ def extension(bridge):
             b._preflight(policy_only=True)
             if b.POLICY.memory_isolation != "strict":
                 return json.dumps(dashboard.snapshot(b._STORE, b.POLICY, page=page,
+                                                      temporary_summary=getattr(b, "_temporary_summary", None),
                                                       home=getattr(b, "DSH_HOME", None)),
                                   ensure_ascii=False)
             return _error_json("strict_requires_view", "Open a scoped task view in strict mode.")
@@ -265,6 +267,9 @@ def extension(bridge):
                 return json.dumps(payload, ensure_ascii=False)
             rules = policy.Policy.load(b.DSH_HOME)
             providers, default_cfg = dashboard._discover_desktop_models(b.DSH_HOME)
+            if action == "probe":
+                payload = dashboard.probe_channels(home=b.DSH_HOME, rules=rules)
+                return json.dumps({"ok": True, **payload}, ensure_ascii=False)
             if action == "save":
                 if not isinstance(config, dict):
                     return _error_json("invalid_config", "Config must be a JSON object.")
@@ -281,6 +286,7 @@ def extension(bridge):
             info = _version_info_snapshot(b)
             snap["version_info"] = version_info.summary(info)
             snap["runtime_status"] = _runtime_status_snapshot(b, rules)
+            snap["health_7d"] = dashboard.health_7d(getattr(b, "_STORE", None))
             return json.dumps({"ok": True, **snap}, ensure_ascii=False)
         except ValueError as exc:
             code_name, message = _safe_error(exc)

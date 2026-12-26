@@ -56,7 +56,7 @@ class PluginChecks(unittest.TestCase):
         self.assertEqual(build(self.bundle,self.cfg),"bundled")
         version=json.loads((self.bundle/"bundle_version.json").read_text(encoding="utf8"))
         self.assertEqual(set(version),{"dsh_mcp_version","plugin_version"})
-        self.assertEqual(version["plugin_version"],"0.10.0")
+        self.assertEqual(version["plugin_version"],"0.10.1")
         self.assertTrue(version["dsh_mcp_version"])
         (self.bundle/"user-note.txt").write_text("keep me",encoding="utf8")
         (self.bundle/"skills"/"user-skill.txt").write_text("drop me",encoding="utf8")

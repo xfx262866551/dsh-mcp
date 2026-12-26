@@ -252,6 +252,26 @@ class ResultSummaryTests(unittest.TestCase):
         self.assertEqual(job["result_summary"], summary)
         self.assertEqual(snap["health"]["p/m"]["status"], "healthy")
 
+    def test_temporary_and_strict_summaries_never_persist(self):
+        for mode in ("compat", "strict"):
+            for temporary in (True, False):
+                for enabled in (True, False):
+                    with self.subTest(mode=mode, temporary=temporary, enabled=enabled):
+                        runtime_config.save(self.home, {"session_mode": mode,
+                                            "save_result_summary": enabled}, self.policy)
+                        args = {"temporary": True} if temporary else {"task_id": f"{mode}-{enabled}"}
+                        result = self.run_task(**args)
+                        self.assertTrue(result["ok"], result)
+                        jid = result["job_id"]
+                        allowed = enabled and mode == "compat"
+                        row = self.job_row(jid)
+                        if allowed and not temporary:
+                            self.assertEqual(row["result_summary"], "done")
+                        else:
+                            self.assertNotIn("result_summary", row)
+                        self.assertEqual(b._temporary_summary(jid),
+                                         "done" if allowed and temporary else "")
+
     def test_summary_disabled_not_written(self):
         runtime_config.save(self.home, {"save_result_summary": False}, self.policy)
         self.execute.return_value = {"ok": True, "session_id": "", "text": "hidden summary"}
