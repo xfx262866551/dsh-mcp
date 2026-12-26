@@ -2,6 +2,7 @@
 import inspect
 import json
 from pathlib import Path
+import re
 import secrets
 import threading
 import time
@@ -10,7 +11,7 @@ from mcp.server.apps import Apps, client_supports_apps
 from mcp.server.mcpserver import MCPServer, Context
 from mcp.types import CallToolResult, TextContent
 
-from . import dashboard, policy, runtime_config, scope
+from . import __version__, dashboard, policy, runtime_config, scope, updates, version_info
 from .panel_ui import render
 
 BOARD = "ui://dsh/dashboard.html"
@@ -79,7 +80,8 @@ class Views:
         folder, tag, task, job = self.lookup(code)
         b = self.bridge
         return dashboard.snapshot(b._STORE, b.POLICY, task, folder, tag,
-                                  plugin=True, job=job, controls=actions, page=0 if job else page)
+                                  plugin=True, job=job, controls=actions,
+                                  page=0 if job else page, home=getattr(b, "DSH_HOME", None))
 
     def control(self, code, job_id, action, instructions, confirmed):
         if not confirmed or not job_id:
@@ -111,6 +113,58 @@ class Views:
             if not res.get("job_id"):
                 return dict(ok=False,reason=res.get("reason","denied"))
             return dict(ok=True,job_id=res["job_id"],status=res["status"])
+
+
+def _error_json(code, message):
+    return json.dumps({"ok": False, "error": code, "message": message}, ensure_ascii=False)
+
+
+def _safe_error(exc):
+    if isinstance(exc, policy.Denied):
+        return "denied", "Not allowed by local policy."
+    if isinstance(exc, KeyError):
+        return "expired", "View code is invalid or expired."
+    if isinstance(exc, OSError):
+        return "unavailable", "Local file operation failed."
+    if isinstance(exc, ValueError):
+        raw = str(exc.args[0]) if exc.args else str(exc)
+        raw = raw.strip()
+        code = raw if re.fullmatch(r"[a-z][a-z0-9_]{0,40}", raw or "") else "invalid"
+        text = policy.scrub(raw or "invalid")
+        text = re.sub(r"(?i)[a-z]:\\[^\s]+", "<path>", text)
+        text = re.sub(r"/(?:[^\s/]+/){2,}[^\s]+", "<path>", text)
+        text = text.replace("\r", " ").replace("\n", " ").strip()
+        return code, (text[:140] or "Invalid request.")
+    return "unavailable", "Request failed."
+
+
+def _runtime_status_snapshot(bridge, rules):
+    try:
+        cfg, status, error, warning = runtime_config.load_report(bridge.DSH_HOME, rules)
+        read_budget = cfg.get("read_token_budget", runtime_config.DEFAULT_READ_TOKEN_BUDGET)
+        write_budget = cfg.get("write_token_budget", runtime_config.DEFAULT_WRITE_TOKEN_BUDGET)
+        autonomous = (read_budget == runtime_config.AUTO_TOKEN_BUDGET
+                      and write_budget == runtime_config.AUTO_TOKEN_BUDGET)
+        return dict(status=status, error=error, warning=warning,
+                    budget_mode="autonomous" if autonomous else "limited")
+    except Exception:
+        return dict(status="invalid", error="Runtime config status is unavailable",
+                    warning=runtime_config.INVALID_WARNING, budget_mode="limited")
+
+
+def _version_info_snapshot(bridge):
+    cli = getattr(bridge, "DSH_CLI_JS", None)
+    if cli is None:
+        active = getattr(bridge, "_ACTIVE_ENV", None)
+        cli = getattr(active, "cli", None)
+    return version_info.collect_version_info(home=getattr(bridge, "DSH_HOME", None), cli=cli)
+
+
+def _update_cache_path(bridge):
+    store = getattr(bridge, "_STORE", None)
+    if store:
+        return Path(store) / updates.CACHE_FILENAME
+    return updates.default_cache_path(getattr(bridge, "DSH_HOME", None))
 
 
 def extension(bridge):
@@ -149,53 +203,75 @@ def extension(bridge):
     def dsh_view(ctx: Context, code: str="", page: int=0) -> str:
         """Read an ephemeral scoped view, or all local compat records from the global console."""
         try:
-            if client_supports_apps(ctx):
-                if code:
-                    return json.dumps(views.read(code,page),ensure_ascii=False)
-                b = bridge
-                b._preflight()
-                if b.POLICY.memory_isolation != "strict":
-                    return json.dumps(dashboard.snapshot(b._STORE, b.POLICY, page=page), ensure_ascii=False)
-        except Exception:
-            pass
-        return '{"ok":false}'
+            if not client_supports_apps(ctx):
+                return _error_json("unsupported", "Host does not support MCP Apps views.")
+            if code:
+                return json.dumps(views.read(code,page),ensure_ascii=False)
+            b = bridge
+            b._preflight()
+            if b.POLICY.memory_isolation != "strict":
+                return json.dumps(dashboard.snapshot(b._STORE, b.POLICY, page=page,
+                                                      home=getattr(b, "DSH_HOME", None)),
+                                  ensure_ascii=False)
+            return _error_json("strict_requires_view", "Open a scoped task view in strict mode.")
+        except Exception as exc:
+            code_name, message = _safe_error(exc)
+            return _error_json(code_name, message)
 
     @apps.tool(resource_uri=BOARD, visibility=["app"])
     def dsh_control(ctx: Context, code: str, job_id: str, action: str,
                     instructions: str="", confirmed: bool=False) -> str:
         """Apply a confirmed action to a job inside a scoped view."""
         try:
-            if client_supports_apps(ctx):
-                return json.dumps(views.control(code,job_id,action,instructions,confirmed))
-        except Exception:
-            pass
-        return '{"ok":false}'
+            if not client_supports_apps(ctx):
+                return _error_json("unsupported", "Host does not support MCP Apps views.")
+            return json.dumps(views.control(code,job_id,action,instructions,confirmed))
+        except Exception as exc:
+            code_name, message = _safe_error(exc)
+            return _error_json(code_name, message)
 
     @apps.tool(resource_uri=BOARD, visibility=["app"])
     def dsh_runtime_config(ctx: Context, action: str="get", config: dict | None=None) -> str:
         """Read or save live runtime configuration directly inside the Antigravity DSH console."""
         try:
             if not client_supports_apps(ctx):
-                return '{"ok":false,"error":"unsupported"}'
+                return _error_json("unsupported", "Host does not support MCP Apps views.")
             b = bridge
+            if action == "check_update":
+                rules = policy.Policy.load(b.DSH_HOME)
+                result = updates.check_for_updates(__version__, _update_cache_path(b), force=True)
+                payload = {
+                    "ok": True,
+                    **result,
+                    "version_info": version_info.summary(_version_info_snapshot(b)),
+                    "runtime_status": _runtime_status_snapshot(b, rules),
+                }
+                return json.dumps(payload, ensure_ascii=False)
             rules = policy.Policy.load(b.DSH_HOME)
             providers, default_cfg = dashboard._discover_desktop_models(b.DSH_HOME)
             if action == "save":
                 if not isinstance(config, dict):
-                    return '{"ok":false,"error":"invalid_config"}'
+                    return _error_json("invalid_config", "Config must be a JSON object.")
                 body = dict(config)
                 if "roots" in body:
                     dashboard._save_policy_roots(b.DSH_HOME, body.pop("roots"))
                     rules = policy.Policy.load(b.DSH_HOME)
                 runtime_config.save(b.DSH_HOME, body, rules)
             elif action != "get":
-                return '{"ok":false,"error":"invalid_action"}'
+                return _error_json("invalid_action", "Unsupported runtime config action.")
             snap = runtime_config.snapshot(b.DSH_HOME, rules, providers, default_cfg)
             snap["policy_roots"] = [str(r) for r in rules.roots]
+            info = _version_info_snapshot(b)
+            snap["version_info"] = version_info.summary(info)
+            snap["runtime_status"] = _runtime_status_snapshot(b, rules)
             return json.dumps({"ok": True, **snap}, ensure_ascii=False)
         except ValueError as exc:
-            return json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False)
-        except Exception:
-            return '{"ok":false,"error":"unavailable"}'
+            code_name, message = _safe_error(exc)
+            if action == "save" and code_name == "invalid":
+                code_name = "invalid_config"
+            return _error_json(code_name, message)
+        except Exception as exc:
+            code_name, message = _safe_error(exc)
+            return _error_json(code_name, message)
 
     return apps

@@ -80,6 +80,15 @@ def doctor(args):
             if "DSH_MCP_CLI_JS" in selected:
                 saved.pop("DSH_MCP_ROOT", None)
             d.save_selection(user, saved | selected)
+    try:
+        from . import version_info
+        info = version_info.collect_version_info(home=snap.home, cli=snap.cli)
+        report["bridge_version"] = info.get("bridge_version")
+        report["plugin_version"] = info.get("plugin_version")
+    except Exception:
+        from . import __version__, PLUGIN_VERSION
+        report["bridge_version"] = __version__
+        report["plugin_version"] = PLUGIN_VERSION
     warnings = list(snap.warnings)
     bundle_warning = _bundle_version_warning()
     if bundle_warning and bundle_warning not in warnings:
@@ -133,12 +142,17 @@ def main():
     parser.add_argument("--json", action="store_true", help="machine-readable report")
     parser.add_argument("--paths", action="store_true", help="show private paths locally")
     parser.add_argument("--probe", action="store_true", help="run selected Node and DSH help in temporary home")
+    parser.add_argument("--version", action="store_true", help="show bridge and plugin versions")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--save", action="store_true", help="remember explicit environment choices")
     group.add_argument("--reset", action="store_true", help="clear this user's saved choices")
     args = parser.parse_args()
+    if args.version:
+        from . import PLUGIN_VERSION, __version__
+        print(f"dsh-mcp {__version__} (plugin {PLUGIN_VERSION})")
+        return
     if sys.platform != "win32":
-        parser.error("This development version requires Windows.")
+        parser.error("This build requires Windows.")
     if args.command == "serve":
         if any((args.json,args.paths,args.probe,args.save,args.reset)):
             parser.error("Use doctor for diagnostic options.")

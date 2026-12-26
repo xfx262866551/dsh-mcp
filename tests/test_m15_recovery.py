@@ -146,7 +146,8 @@ class CrashPointTests(StoreCase):
         self.assertEqual(sorted(x["interaction_id"] for x in listed["interactions"]),
                          sorted([approval["interaction_id"], question["interaction_id"]]))
         approved = interactions.respond_interaction(
-            self.store, approval["interaction_id"], self.tag, self.cwd, "approve", now=1002.0)
+            self.store, approval["interaction_id"], self.tag, self.cwd, "approve", now=1002.0,
+            job_id="job-3")
         self.assertTrue(approved["ok"], approved)
         self.assertEqual(approved["status"], "approved")
         self.assertEqual(raw_rows(
@@ -159,7 +160,7 @@ class CrashPointTests(StoreCase):
         self.assertEqual(stale["expired"], [question["interaction_id"]])
         late = interactions.respond_interaction(
             self.store, question["interaction_id"], self.tag, self.cwd,
-            "answer", answer="main", now=1021.0)
+            "answer", answer="main", now=1021.0, job_id="job-3b")
         self.assertFalse(late["ok"])
         self.assertEqual(late["reason"], "already_resolved")
         self.assertEqual(raw_value(
@@ -177,7 +178,7 @@ class CrashPointTests(StoreCase):
         self.assertTrue(created["ok"], created)
         iid = created["interaction_id"]
         approved = interactions.respond_interaction(
-            self.store, iid, self.tag, self.cwd, "approve", now=1002.0)
+            self.store, iid, self.tag, self.cwd, "approve", now=1002.0, job_id="job-4")
         self.assertTrue(approved["ok"] and approved["status"] == "approved", approved)
         self.assertEqual(raw_value(
             self.store, "SELECT consumed FROM interactions WHERE interaction_id=?", (iid,)), 0)
@@ -187,12 +188,12 @@ class CrashPointTests(StoreCase):
             "SELECT status, decision, consumed FROM interactions WHERE interaction_id=?",
             (iid,)), [("approved", "approve", 0)])
         counter = self.root / "writes.bin"
-        first = interactions.consume_approval(self.store, iid, self.tag, self.cwd, "job-4")
+        first = interactions.consume_approval(self.store, iid, self.tag, self.cwd, "job-4", now=1003.0)
         self.assertTrue(first["ok"] and first["consumed"], first)
         if first["ok"]:
             with open(counter, "ab") as handle:
                 handle.write(b"x")
-        second = interactions.consume_approval(self.store, iid, self.tag, self.cwd, "job-4")
+        second = interactions.consume_approval(self.store, iid, self.tag, self.cwd, "job-4", now=1003.1)
         self.assertFalse(second["ok"], second)
         self.assertEqual(second["reason"], "already_consumed")
         self.assertEqual(counter.stat().st_size, 1)
@@ -435,29 +436,30 @@ class DualConversationIsolationTests(unittest.TestCase):
                     if other_iid not in other_ids and other_ids:
                         raise AssertionError(("foreign pending mismatch", tag, other_pending))
                     cross_respond = interactions.respond_interaction(
-                        self.store, other_iid, tag, self.cwd, "approve", now=1002.0)
+                        self.store, other_iid, tag, self.cwd, "approve", now=1002.0,
+                        job_id=own_job)
                     if cross_respond["ok"] or cross_respond["reason"] != "not_found":
                         raise AssertionError(("cross respond accepted", tag, cross_respond))
                     cross_consume = interactions.consume_approval(
-                        self.store, other_iid, tag, self.cwd, other_job)
+                        self.store, other_iid, tag, self.cwd, other_job, now=1002.0)
                     if cross_consume["ok"] or cross_consume["reason"] != "not_found":
                         raise AssertionError(("cross consume accepted", tag, cross_consume))
                 approved = interactions.respond_interaction(
-                    self.store, own_iid, tag, self.cwd, "approve", now=1005.0)
+                    self.store, own_iid, tag, self.cwd, "approve", now=1005.0, job_id=own_job)
                 if not (approved["ok"] and approved["status"] == "approved"):
                     raise AssertionError(("own approve failed", tag, approved))
                 wrong_scope = interactions.consume_approval(
-                    self.store, own_iid, other_tag, self.cwd, own_job)
+                    self.store, own_iid, other_tag, self.cwd, own_job, now=1006.0)
                 if wrong_scope["ok"] or wrong_scope["reason"] != "not_found":
                     raise AssertionError(("wrong-scope consume accepted", tag, wrong_scope))
                 consumed = interactions.consume_approval(
-                    self.store, own_iid, tag, self.cwd, own_job)
+                    self.store, own_iid, tag, self.cwd, own_job, now=1006.0)
                 if not (consumed["ok"] and consumed["consumed"]):
                     raise AssertionError(("own consume failed", tag, consumed))
                 with open(self.counter, "ab") as handle:
                     handle.write(b"x")
                 again = interactions.consume_approval(
-                    self.store, own_iid, tag, self.cwd, own_job)
+                    self.store, own_iid, tag, self.cwd, own_job, now=1006.0)
                 if again["ok"] or again["reason"] != "already_consumed":
                     raise AssertionError(("approval consumed twice", tag, again))
                 with lock:
@@ -493,9 +495,10 @@ class DualConversationIsolationTests(unittest.TestCase):
                 self.store, "SELECT kind FROM events WHERE scope_id=? ORDER BY seq", (tag,))]
             self.assertEqual(kinds.count("interaction_pending"), 1)
             self.assertEqual(kinds.count("interaction_approved"), 1)
+            self.assertEqual(kinds.count("interaction_consumed"), 1)
             self.assertEqual(kinds.count("progress"), self.ROUNDS)
-            self.assertEqual(len(kinds), self.ROUNDS + 2)
-        self.assertEqual(raw_value(self.store, "SELECT COUNT(*) FROM events"), 2 * (self.ROUNDS + 2))
+            self.assertEqual(len(kinds), self.ROUNDS + 3)
+        self.assertEqual(raw_value(self.store, "SELECT COUNT(*) FROM events"), 2 * (self.ROUNDS + 3))
 
     def test_cross_scope_event_id_collision_is_refused_not_leaked(self):
         first = events.append_event(
@@ -540,13 +543,13 @@ class DualConversationIsolationTests(unittest.TestCase):
         self.assertEqual(raw_rows(self.store, select, (iid,)), [expected])
         for decision in ("approve", "deny"):
             rejected = interactions.respond_interaction(
-                self.store, iid, self.scope_b, self.cwd, decision, now=1001.0)
+                self.store, iid, self.scope_b, self.cwd, decision, now=1001.0, job_id="job-A")
             self.assertFalse(rejected["ok"], rejected)
             self.assertEqual(rejected["reason"], "not_found")
             self.assertNotIn("status", rejected)
             self.assertEqual(raw_rows(self.store, select, (iid,)), [expected])
         rejected_consume = interactions.consume_approval(
-            self.store, iid, self.scope_b, self.cwd, "job-A")
+            self.store, iid, self.scope_b, self.cwd, "job-A", now=1001.0)
         self.assertFalse(rejected_consume["ok"], rejected_consume)
         self.assertEqual(rejected_consume["reason"], "not_found")
         self.assertNotIn("status", rejected_consume)
@@ -558,7 +561,7 @@ class DualConversationIsolationTests(unittest.TestCase):
                                                   now=1001.0)
         self.assertEqual([x["interaction_id"] for x in still_pending["interactions"]], [iid])
         approve = interactions.respond_interaction(
-            self.store, iid, self.scope_a, self.cwd, "approve", now=1002.0)
+            self.store, iid, self.scope_a, self.cwd, "approve", now=1002.0, job_id="job-A")
         self.assertTrue(approve["ok"], approve)
         self.assertEqual(approve["status"], "approved")
 

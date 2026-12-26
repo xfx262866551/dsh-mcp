@@ -240,9 +240,13 @@ def is_not_delivered(error_code):
     """Return whether an error code proves the request never reached the endpoint."""
     if error_code is None:
         return False
-    if error_code in AMBIGUOUS_OUTCOME_CODES or str(error_code) in AMBIGUOUS_OUTCOME_CODES:
+    try:
+        code = str(error_code)
+    except Exception:
         return False
-    return str(error_code) in NOT_DELIVERED_CODES
+    if code in AMBIGUOUS_OUTCOME_CODES or code in NOT_DELIVERED_CODES:
+        return code in NOT_DELIVERED_CODES
+    return False
 
 
 def classify_replay(method, *, delivered=False, error_code=None, attempt=0):

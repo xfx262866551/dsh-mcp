@@ -2,6 +2,14 @@
 
 本项目遵循语义化版本预发布编号。所有版本均采用 [MIT 许可证](LICENSE)，版权归属 xfx262866551。
 
+## 2.1.0rc10（公开预览 / Public Preview）— 插件版本 0.9.0 — 2026-12-26
+
+- **发布白名单补齐**：`ops/release.py` 白名单纳入 `dsh_mcp/acp.py` 与 `tests/test_m16_wiring.py`（共 **99** 个文件 / 28 个模块），修复 `tests.test_m3.Candidate.test_public_tree` 因缺少 `tests/test_m16_wiring.py` 导致的失败。
+- **控制台版本栏与「检查更新」**：控制台顶部展示桥接、插件、DSH CLI 与数据库 schema 版本，新增「检查更新」按钮；结果缓存于独立文件 `DSH_HOME/mcp-bridge-dev/update-check-cache.json`（不写入 `mcp-runtime-config.json`，不改动策略）；版本比较兼容预发布（如 `2.1.0rc10 > 2.1.0rc9`）；按安装方式（wheel / editable / source / 插件包）给出可复制的升级命令；只提示与复制，不自动覆盖运行中的进程或文件；离线/限流降级为 `offline` / `rate_limited`。新增 `dsh-mcp --version`。
+- **审批/提问与事件流接线**：插件模式新增 MCP 工具 `dsh_list_pending_interactions`、`dsh_respond_interaction`、`dsh_read_events`；`dsh_follow` 支持 `after_seq` 增量事件（返回 `next_seq` / `has_more`），等待人工答复的作业状态为 `input_required`。
+- **可选实验 ACP 适配器**：新增 `dsh_mcp/acp.py`（ACP JSON-RPC 2.0 stdio 适配），默认关闭且未做真机桌面验收，仅在 `backends.select_backend(..., allow_unverified=True)` 显式允许时启用，未验证时返回 `backend_unverified`。
+- **文档**：`README.md` / `README.en.md` 新增 22 个 MCP 工具清单（始终注册 / `DSH_MCP_CAPABILITIES=1` / 插件模式 / app-only）、控制台版本栏与检查更新、审批与事件工具、可选 ACP 说明、FAQ 与错误码表、升级前备份与安全回滚步骤；`docs/reports/oss-readiness.md` 与 `docs/state/FEATURES.md` 同步最新状态。
+
 ## 2.1.0rc9（公开预览 / Public Preview）— 插件版本 0.9.0
 
 - **真机实测与并发竞态修复**：修复作业终态锁误吞 `interaction_*` 交互审计事件的问题（`dsh_mcp/events.py`）；在 `dsh_mcp/server.py` 增加 `settling` 保护，兼顾先提交 `jobs.sqlite` 的崩溃一致性与消除 Windows `WinError 32` / `turns=None` 竞态。

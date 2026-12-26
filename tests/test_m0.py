@@ -20,7 +20,7 @@ class PluginChecks(unittest.TestCase):
 
     def test_plugin_and_standalone(self):
         self.assertEqual(build(self.bundle,self.cfg),"bundled")
-        self.assertEqual(probe(self.bundle),dict(plugin_tools=9,standalone_tools=6,
+        self.assertEqual(probe(self.bundle),dict(plugin_tools=12,standalone_tools=6,
                                                  submissions=1,jobs=1,executions=1))
 
     def test_manual_config(self):

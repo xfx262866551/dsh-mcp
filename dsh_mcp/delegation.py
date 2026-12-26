@@ -7,9 +7,10 @@ from pathlib import Path
 import re
 import time
 
-from . import events, policy, pricing, runtime_config, scope
+from . import backends, events, interactions, policy, pricing, runtime_config, scope
 
-TOOLS = {"dsh_ready", "dsh_delegate", "dsh_follow"}
+TOOLS = {"dsh_ready", "dsh_delegate", "dsh_follow",
+         "dsh_list_pending_interactions", "dsh_respond_interaction", "dsh_read_events"}
 MAX_WAIT = 120
 EVENT_LIMIT = 50
 
@@ -200,6 +201,32 @@ def _summarize(b, tag, run, report):
             job_id="", task_id="", payload=payload)
 
 
+def replay_assessment(*, delivered=False, error_code=None, attempt=0, method="dsh_delegate"):
+    """Structured retry guidance for delegation submission; never replays writes blindly."""
+    policy_label = backends.classify_replay(
+        method, delivered=delivered, error_code=error_code, attempt=attempt)
+    not_delivered = backends.is_not_delivered(error_code)
+    safe_to_retry = bool(policy_label == "retry_pre_dispatch" and not_delivered and not delivered)
+    return dict(replay_policy=policy_label, safe_to_retry=safe_to_retry,
+                not_delivered=not_delivered)
+
+
+def _pending_for_run(b, tag, run):
+    store = _store(b)
+    if store is None:
+        return []
+    try:
+        listed = interactions.list_pending(store, tag)
+        items = listed.get("interactions", []) if listed.get("ok") else []
+        with b._journal() as db:
+            job_ids = {r[0] for r in db.execute(
+                """SELECT id FROM jobs WHERE json_extract(data,'$.delegation.run_id')=?
+                   AND json_extract(data,'$.scope_id')=?""", (run, tag))}
+        return [x for x in items if x.get("run_id") == run or x.get("job_id") in job_ids]
+    except Exception:
+        return []
+
+
 async def follow(b, tag, run, seconds, after_seq=0):
     if not 0 <= seconds <= MAX_WAIT:
         return fail("invalid_wait")
@@ -209,14 +236,19 @@ async def follow(b, tag, run, seconds, after_seq=0):
         return fail("invalid_cursor")
     deadline = time.monotonic()+seconds
     delay = .2
+    pending_input = []
     while True:
         report = await asyncio.to_thread(status,b,tag,run)
+        if report.get("ok"):
+            pending_input = _pending_for_run(b, tag, run)
         left = deadline-time.monotonic()
-        if not report.get("pending") or left <= 0:
+        if not report.get("pending") or left <= 0 or pending_input:
             break
         await asyncio.sleep(min(left,delay))
         delay = min(1.5,delay*1.6)
     if report.get("ok"):
+        report["input_required"] = bool(pending_input)
+        report["pending_interactions"] = pending_input
         _summarize(b, tag, run, report)
         store = _store(b)
         if store is None:
@@ -333,12 +365,15 @@ def register(b):
             reply = await asyncio.to_thread(submit,b,cwd,scope_id,goal,parallel_goals or [],
                 continue_from,request_id,write,verify_files or [],token_budget,strategy,max_repairs)
             if not reply.get("ok"):
-                return encode(reply)
-            return encode(await follow(b,scope_id,reply["run_id"],wait_seconds,0))
+                return encode(dict(replay_assessment(delivered=True), **reply))
+            result = await follow(b,scope_id,reply["run_id"],wait_seconds,0)
+            return encode(dict(replay_assessment(delivered=True), **result))
         except policy.Denied:
             return encode(fail("policy_denied"))
-        except Exception:
-            return encode(fail("submission_uncertain",next="Inspect jobs. Never retry under a different ID."))
+        except Exception as exc:
+            code = getattr(exc, "error_code", None) or getattr(exc, "errno_code", None)
+            return encode(dict(fail("submission_uncertain",next="Inspect jobs. Never retry under a different ID."),
+                               **replay_assessment(delivered=True, error_code=code)))
 
     @b.mcp.tool()
     async def dsh_follow(run_id: str, scope_id: str, wait_seconds: int=10, after_seq: int=0) -> str:
@@ -350,3 +385,58 @@ def register(b):
             return encode(await follow(b,scope_id,run_id,wait_seconds,after_seq))
         except Exception:
             return encode(fail("inspection_failed"))
+
+    @b.mcp.tool()
+    def dsh_list_pending_interactions(cwd: str, scope_id: str, job_id: str | None = None) -> str:
+        """List pending approvals/questions for scope_id and cwd (optionally filtered by job_id)."""
+        try:
+            folder = project(b, cwd, scope_id)
+        except policy.Denied:
+            return encode(fail("policy_denied"))
+        store = _store(b)
+        if store is None:
+            return encode(fail("no_store"))
+        try:
+            result = interactions.list_pending(store, scope_id, cwd=folder, job_id=job_id or "")
+            items = result.get("interactions", []) if result.get("ok") else []
+            extra = {"reason": result["reason"]} if result.get("reason") else {}
+            return encode(dict(ok=bool(result.get("ok")), interactions=items,
+                               count=len(items), expired=result.get("expired", []), **extra))
+        except ValueError:
+            return encode(fail("invalid_input"))
+
+    @b.mcp.tool()
+    def dsh_respond_interaction(cwd: str, scope_id: str, job_id: str, interaction_id: str,
+                                decision: str, answer: str | None = None) -> str:
+        """Respond to a pending approval/question bound to scope_id, cwd and job_id."""
+        try:
+            folder = project(b, cwd, scope_id)
+        except policy.Denied:
+            return encode(fail("policy_denied"))
+        store = _store(b)
+        if store is None:
+            return encode(fail("no_store"))
+        try:
+            return encode(interactions.respond_interaction(
+                store, interaction_id, scope_id, folder, decision,
+                answer=answer, job_id=job_id))
+        except ValueError as exc:
+            return encode(fail("invalid_input", error=str(exc)))
+
+    @b.mcp.tool()
+    def dsh_read_events(cwd: str, scope_id: str, run_id: str | None = None,
+                        job_id: str | None = None, after_seq: int = 0,
+                        limit: int = 100) -> str:
+        """Read persisted events after_seq cursor in ascending seq order for this scope."""
+        try:
+            project(b, cwd, scope_id)
+        except policy.Denied:
+            return encode(fail("policy_denied"))
+        store = _store(b)
+        if store is None:
+            return encode(fail("no_store"))
+        page = events.read_events(store, after_seq=after_seq, limit=limit,
+                                  run_id=run_id or "", job_id=job_id or "",
+                                  scope_id=scope_id)
+        result = dict(page, ok=not bool(page.get("error")))
+        return encode(result)

@@ -136,14 +136,17 @@ class InteractionTestCase(unittest.TestCase):
             job, "task-1", prompt, ttl_sec=ttl, options=options, run_id="run-1", now=now)
 
     def respond(self, iid, decision, scope_id=None, cwd=None, answer=None, now=1005.0,
-                job_id=""):
+                job_id=None):
+        if job_id is None:
+            row = self.raw_row(iid)
+            job_id = row["job_id"] if row else "job-missing"
         return interactions.respond_interaction(
             self.store, iid, scope_id or self.tag, cwd or str(self.project),
             decision, answer=answer, now=now, job_id=job_id)
 
-    def attempt_write(self, iid, scope_id=None, cwd=None, job="job-1"):
+    def attempt_write(self, iid, scope_id=None, cwd=None, job="job-1", now=1006.0):
         result = interactions.consume_approval(
-            self.store, iid, scope_id or self.tag, cwd or str(self.project), job)
+            self.store, iid, scope_id or self.tag, cwd or str(self.project), job, now=now)
         if result.get("ok"):
             bump(self.counter)
         return result
@@ -306,7 +309,12 @@ class ApprovalFlowTests(InteractionTestCase):
         self.assertNotIn("status", wrong_cwd)
         wrong_job = self.respond(iid, "approve", job_id="job-other", now=1003.5)
         self.assertFalse(wrong_job["ok"])
-        self.assertEqual(wrong_job["reason"], "not_found")
+        self.assertEqual(wrong_job["reason"], "job_mismatch")
+        self.assertNotIn("status", wrong_job)
+        self.assertNotIn("consumed", wrong_job)
+        empty_job = self.respond(iid, "approve", job_id="", now=1003.6)
+        self.assertFalse(empty_job["ok"])
+        self.assertEqual(empty_job["reason"], "invalid_input")
         self.assertNotIn("status", wrong_job)
         row = self.raw_row(iid)
         self.assertEqual(row["status"], "pending")

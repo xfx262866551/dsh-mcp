@@ -184,6 +184,13 @@ def validate(raw, rules=None) -> dict:
             "enabled": enabled,
             "reasoningEffort": effort.strip(),
         })
+    if rules is not None and getattr(rules, "providers", ()):
+        allowed = set(rules.providers)
+        for entry in queue:
+            if entry["enabled"] and entry["provider"] not in allowed:
+                raise ValueError(
+                    "Queue model " + entry["provider"] + "/" + entry["model"]
+                    + " is disabled by policy; allowed providers: " + ", ".join(sorted(allowed)))
     return {
         "permission_mode": perm,
         "superagent": superagent,
@@ -403,6 +410,11 @@ def snapshot(home, rules, discovered_providers: list[dict], default_cfg: dict, c
     read_budget = cfg.get("read_token_budget", DEFAULT_READ_TOKEN_BUDGET)
     write_budget = cfg.get("write_token_budget", DEFAULT_WRITE_TOKEN_BUDGET)
     autonomous = read_budget == AUTO_TOKEN_BUDGET and write_budget == AUTO_TOKEN_BUDGET
+    try:
+        from . import version_info
+        version_summary = version_info.summary(home=home)
+    except Exception:
+        version_summary = {}
     return {
         "status": status,
         "error": error,
@@ -434,4 +446,5 @@ def snapshot(home, rules, discovered_providers: list[dict], default_cfg: dict, c
         "policy_maximum": rules.maximum,
         "policy_providers": list(rules.providers),
         "cooling_down": sorted(f"{p}/{m}" for p, m in (cooldowns or set())),
+        "version": version_summary,
     }

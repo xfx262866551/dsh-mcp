@@ -10,7 +10,7 @@ import sqlite3
 import time
 import webbrowser
 
-from . import discovery, policy, runtime_config, scope
+from . import __version__, discovery, policy, runtime_config, scope, updates, version_info
 from .dashboard_ui import PAGE
 
 LIMIT = 500
@@ -53,7 +53,42 @@ def number(value):
     return value if type(value) is int and 0 <= value < 2**53 else None
 
 
-def snapshot(store, rules, task="", folder=None, tag="", *, plugin=False, job="", controls=None, page=0):
+def _infer_home(store):
+    try:
+        path = Path(store)
+        if path.parent.name == "mcp-bridge-dev":
+            return path.parent.parent
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def _runtime_status(home, rules):
+    if home is not None:
+        try:
+            cfg, status, error, warning = runtime_config.load_report(home, rules)
+            read_budget = cfg.get("read_token_budget", runtime_config.DEFAULT_READ_TOKEN_BUDGET)
+            write_budget = cfg.get("write_token_budget", runtime_config.DEFAULT_WRITE_TOKEN_BUDGET)
+            autonomous = (read_budget == runtime_config.AUTO_TOKEN_BUDGET
+                          and write_budget == runtime_config.AUTO_TOKEN_BUDGET)
+            return dict(status=status, error=error, warning=warning,
+                        budget_mode="autonomous" if autonomous else "limited")
+        except Exception:
+            return dict(status="invalid", error="Runtime config status is unavailable",
+                        warning=runtime_config.INVALID_WARNING, budget_mode="limited")
+    return dict(status="default", error="", warning="", budget_mode="autonomous")
+
+
+def _version_summary(home=None, cli=None):
+    try:
+        return version_info.summary(home=home, cli=cli)
+    except Exception:
+        return {"bridge_version": __version__, "plugin_version": None, "cli_version": None,
+                "db_schema_version": None, "plugin_version_mismatch": False,
+                "plugin_version_mismatch_reason": ""}
+
+
+def snapshot(store, rules, task="", folder=None, tag="", *, plugin=False, job="", controls=None, page=0, home=None):
     if type(page) is not int or not 0 <= page <= 999999:
         raise ValueError("invalid page")
     strict = rules.memory_isolation == "strict"
@@ -108,6 +143,9 @@ def snapshot(store, rules, task="", folder=None, tag="", *, plugin=False, job=""
                             turns=number(row["turns"]), context=number(row["context_tokens"]),
                             peak=number(row["peak_tokens"]))
             result[table].append(item)
+    resolved_home = Path(home) if home is not None else _infer_home(store)
+    result["version_info"] = _version_summary(home=resolved_home)
+    result["runtime_status"] = _runtime_status(resolved_home, rules)
     return result
 
 
@@ -190,8 +228,18 @@ def _discover_desktop_models(home):
     return out, default_cfg if isinstance(default_cfg, dict) else {}
 
 
-def server(read, config_get=None, config_save=None):
+def server(read, config_get=None, config_save=None, version_get=None,
+           update_get=None, update_check=None):
     secret = secrets.token_urlsafe(32)
+    if version_get is None:
+        def version_get():
+            return version_info.collect_version_info()
+    if update_get is None:
+        def update_get():
+            return updates.read_update_cache(__version__)
+    if update_check is None:
+        def update_check():
+            return updates.check_for_updates(__version__, force=True)
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -217,6 +265,9 @@ def server(read, config_get=None, config_save=None):
             self.end_headers()
             self.wfile.write(data)
 
+        def _send_json(self, code, payload):
+            return self._send(code, json.dumps(payload, ensure_ascii=False, allow_nan=False).encode())
+
         def do_GET(self):
             if not self._check_origin_auth(need_auth=False):
                 return self.send_error(403)
@@ -231,6 +282,24 @@ def server(read, config_get=None, config_save=None):
                     return self._send(200, json.dumps(config_get(), ensure_ascii=False, allow_nan=False).encode())
                 except Exception:
                     return self.send_error(503, "Unavailable")
+            if self.path == "/version":
+                if not self._check_origin_auth(need_auth=True):
+                    return self._send_json(403, {"ok": False, "error": "forbidden"})
+                try:
+                    data = version_get()
+                except Exception:
+                    return self._send_json(503, {"ok": False, "error": "unavailable"})
+                return self._send_json(200, data)
+            if self.path == "/update":
+                if not self._check_origin_auth(need_auth=True):
+                    return self._send_json(403, {"ok": False, "error": "forbidden"})
+                try:
+                    data = update_get()
+                except Exception:
+                    return self._send_json(503, {"ok": False, "status": "error",
+                                                 "error": "unavailable",
+                                                 "message": "Update cache is unavailable"})
+                return self._send_json(200, data)
             if match := re.fullmatch(r"/data(?:\?page=([0-9]{1,6}))?", self.path):
                 if not self._check_origin_auth(need_auth=True):
                     return self.send_error(403)
@@ -241,10 +310,38 @@ def server(read, config_get=None, config_save=None):
                     return self.send_error(503, "Unavailable")
             return self.send_error(404)
 
+        def _discard_body(self):
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                return
+            if 0 < length <= runtime_config.MAX_BYTES:
+                try:
+                    self.rfile.read(length)
+                except OSError:
+                    pass
+
         def do_POST(self):
+            if self.path == "/update/check":
+                if not self._check_origin_auth(need_auth=True):
+                    self._discard_body()
+                    return self._send_json(403, {"ok": False, "status": "error",
+                                                 "error": "forbidden",
+                                                 "message": "Same-origin token required"})
+                try:
+                    data = update_check()
+                    if not isinstance(data, dict):
+                        raise ValueError("invalid response")
+                except Exception:
+                    return self._send_json(503, {"ok": False, "status": "error",
+                                                 "error": "unavailable",
+                                                 "message": "Update check failed"})
+                return self._send_json(200, data)
             if not self._check_origin_auth(need_auth=True):
+                self._discard_body()
                 return self.send_error(403)
             if self.path != "/config" or not config_save:
+                self._discard_body()
                 return self.send_error(404)
             try:
                 length = int(self.headers.get("Content-Length", "0"))
@@ -272,14 +369,31 @@ def main(argv):
     store = env.home / "mcp-bridge-dev" / env.namespace()
     folder = Path.cwd().resolve()
 
+    cache_path = store / updates.CACHE_FILENAME
+
     def read(page=0):
-        return snapshot(store, policy.Policy.load(env.home), args.task_id.strip(), folder, args.scope_id, page=page)
+        return snapshot(store, policy.Policy.load(env.home), args.task_id.strip(), folder,
+                        args.scope_id, page=page, home=env.home)
+
+    def version_get():
+        return version_info.collect_version_info(home=env.home, cli=env.cli)
+
+    def update_get():
+        return updates.read_update_cache(__version__, cache_path)
+
+    def update_check():
+        return updates.check_for_updates(__version__, cache_path, force=True)
 
     def config_get():
         rules = policy.Policy.load(env.home)
         providers, default_cfg = _discover_desktop_models(env.home)
         snap = runtime_config.snapshot(env.home, rules, providers, default_cfg)
         snap["policy_roots"] = [str(r) for r in rules.roots]
+        snap["version_info"] = version_info.summary(home=env.home, cli=env.cli)
+        snap["runtime_status"] = dict(status=snap.get("status", ""),
+                                       error=snap.get("error", ""),
+                                       warning=snap.get("warning", ""),
+                                       budget_mode=snap.get("budget_mode", "limited"))
         return snap
 
     def config_save(raw):
@@ -296,9 +410,13 @@ def main(argv):
         parser.error("Check policy. Strict mode requires --task-id and scoped tasks also need --scope-id.")
     except (OSError, sqlite3.Error, ValueError, KeyError, TypeError):
         parser.error("Cannot read local job data. Check your DSH environment and database version.")
-    http, url = server(read, config_get=config_get, config_save=config_save)
+    http, url = server(read, config_get=config_get, config_save=config_save,
+                       version_get=version_get, update_get=update_get, update_check=update_check)
+    banner_version = version_info.collect_version_info(home=env.home, cli=env.cli)
     with http:
-        print("DSH dashboard | Local only | Ctrl+C to stop\n" + url, flush=True)
+        print(f"DSH dashboard | bridge v{banner_version.get('bridge_version')} · "
+              f"plugin v{banner_version.get('plugin_version')} | Local only | Ctrl+C to stop\n" + url,
+              flush=True)
         if not args.no_browser:
             webbrowser.open(url)
         try:

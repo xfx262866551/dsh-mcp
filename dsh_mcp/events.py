@@ -31,6 +31,7 @@ from pathlib import Path
 import json
 import re
 import sqlite3
+import threading
 import time
 import uuid
 
@@ -40,7 +41,7 @@ TERMINAL_KINDS = frozenset(("completed", "failed", "cancelled"))
 DEFAULT_KIND = "progress"
 MAX_PAYLOAD = 4000
 _KIND = re.compile(r"[a-z][a-z0-9_]{0,31}$")
-_LAST_ERROR = [""]
+_LAST_ERROR = threading.local()
 _RETRY_DELAYS = (0.05, 0.15, 0.3)
 
 
@@ -50,20 +51,20 @@ def _busy_error(exc):
 
 
 def last_error():
-    """Return the most recent event persistence diagnostic, if any."""
-    return _LAST_ERROR[0]
+    """Return the most recent event persistence diagnostic for this thread."""
+    return getattr(_LAST_ERROR, "value", "")
 
 
 def clear_error():
-    _LAST_ERROR[0] = ""
+    _LAST_ERROR.value = ""
 
 
 def _note(error):
-    _LAST_ERROR[0] = str(error)[:300]
+    _LAST_ERROR.value = str(error)[:300]
 
 
 def ensure_schema(store):
-    """Open tasks.sqlite and guarantee the v2 events schema exists."""
+    """Open tasks.sqlite and guarantee the v3 events schema exists."""
     return sessions.index(Path(store))
 
 
@@ -85,11 +86,24 @@ def _clean_payload(payload):
     except (TypeError, ValueError):
         text = json.dumps(policy.scrub(str(value)), ensure_ascii=False)
     text = policy.scrub(text)
-    if len(text) > MAX_PAYLOAD:
-        # Keep worst-case JSON escaping inside the size cap.
-        preview = text[:MAX_PAYLOAD // 2 - 64]
-        text = json.dumps(dict(truncated=True, preview=policy.scrub(preview)), ensure_ascii=False)
-    return text
+    if len(text) <= MAX_PAYLOAD:
+        return text
+    # Keep worst-case JSON escaping (including control characters) inside the size cap.
+    source = text[:MAX_PAYLOAD]
+    low, high, best = 0, len(source), None
+    while low <= high:
+        mid = (low + high) // 2
+        candidate = json.dumps(dict(truncated=True, preview=policy.scrub(source[:mid])),
+                               ensure_ascii=False, sort_keys=True)
+        if len(candidate) <= MAX_PAYLOAD:
+            best = candidate
+            low = mid + 1
+        else:
+            high = mid - 1
+    if best is not None:
+        return best
+    minimal = json.dumps(dict(truncated=True, preview=""), ensure_ascii=False, sort_keys=True)
+    return minimal if len(minimal) <= MAX_PAYLOAD else "{}"[:MAX_PAYLOAD]
 
 
 def _row_dict(row):
@@ -120,6 +134,8 @@ def append_event(target, event_id="", kind=DEFAULT_KIND, scope_id="", run_id="",
     stamp = float(created_at if created_at is not None else time.time())
 
     def action(db):
+        if not db.in_transaction:
+            db.execute("BEGIN IMMEDIATE")
         existing = db.execute("SELECT seq, scope_id FROM events WHERE event_id=?", (eid,)).fetchone()
         if existing:
             if (existing[1] or "") == scope:

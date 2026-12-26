@@ -12,7 +12,8 @@ ROOT = Path(__file__).resolve().parents[1]
 TOOLS = {"dsh_run","dsh_start_task","dsh_jobs","dsh_get_task","dsh_list_models","dsh_sessions"}
 
 
-PLUGIN_TOOLS = TOOLS | {"dsh_ready","dsh_delegate","dsh_follow"}
+PLUGIN_TOOLS = TOOLS | {"dsh_ready","dsh_delegate","dsh_follow",
+                        "dsh_list_pending_interactions","dsh_respond_interaction","dsh_read_events"}
 
 @contextlib.contextmanager
 def connect(command, cwd, env, capabilities=None):

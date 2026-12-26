@@ -9,7 +9,7 @@
 
 [English](README.en.md) · [Releases](https://github.com/xfx262866551/dsh-mcp/releases) · [变更记录](CHANGELOG.md) · [贡献指南](CONTRIBUTING.md) · [安全说明](SECURITY.md) · [许可证](LICENSE)
 
-> 当前版本：`2.1.0rc9`（Antigravity 插件 `0.9.0`） · 开源协议：MIT
+> 当前版本：`2.1.0rc10`（Antigravity 插件 `0.9.0`） · 开源协议：MIT
 
 ---
 
@@ -20,7 +20,7 @@
 - **实时控制台与模型权重队列**：Antigravity 内嵌「DSH 控制台」支持热更新权限模式、Superagent、会话/压缩模式、默认读写 token 预算与多服务商/模型权重队列（失败自动顺延，冷却期自动跳过）。
 - **安全边界默认只读**：独立本机策略文件控制授权目录、权限等级、测试套件与插件白名单，所有状态数据保存在 `DSH_HOME/mcp-bridge-dev` 下，不修改 DSH 原生配置。
 - **工程级进阶能力**：可选的 Git Worktree 并行隔离、有限自动纠错、本地成本路由、上下文压缩与严格任务级记忆隔离。
-- **开箱自检与安全升级**：内置 `dsh-mcp doctor` 环境诊断、插件原地 `--upgrade` 升级与 `bundle_version.json` 版本错配告警。
+- **开箱自检与安全升级**：内置 `dsh-mcp doctor` 环境诊断、`dsh-mcp --version` 版本核对、插件原地 `--upgrade` 升级与 `bundle_version.json` 版本错配告警；控制台版本栏可一键「检查更新」并给出对应安装方式的升级命令。
 
 ## 环境要求
 
@@ -47,6 +47,8 @@ python -m pip install .
 ```powershell
 dsh-mcp doctor
 ```
+
+可用 `dsh-mcp --version` 快速确认桥接版本与 Antigravity 插件版本。
 
 若本机存在多个 DSH 或 Node 候选路径，可先指定可信路径并持久化保存：
 
@@ -75,6 +77,58 @@ python -m ops.m0_package <目标插件目录>
 
 请勿在同一客户端内重复注册两份 DSH 桥接服务。
 
+## MCP 工具清单
+
+共 **22** 个工具，按注册条件分为四类。
+
+### 始终注册（6）
+
+| 工具 | 主要参数 | 说明 |
+| --- | --- | --- |
+| `dsh_run` | `task`、`cwd`、`permission_mode`、`approval_policy`、`session_id`、`provider`、`model`、`reasoning_effort`、`add_dirs`、`task_id`、`temporary`、`handoff_summary`、`verify_suite`、`verify_files`、`token_budget`、`depends_on`、`resume_job_id`、`routing_mode`、`expected_input_tokens`、`expected_output_tokens`、`worktree`、`max_repairs`、`repair_cost_limit`、`handoff`、`compact`、`timeout_sec`（默认 300） | 同步执行一次 DSH headless 任务 |
+| `dsh_start_task` | 与 `dsh_run` 相同，`timeout_sec` 默认 900 | 异步提交任务，用 `dsh_get_task` 轮询 |
+| `dsh_get_task` | `job_id`、`cancel`、`compact`、`scope_id`、`task_id` | 查询实时阶段、用量与结果，或取消作业 |
+| `dsh_jobs` | `cwd`、`limit`（默认 15）、`active_only`、`scope_id`、`task_id` | 列出最近作业与会话检查点 |
+| `dsh_sessions` | `cwd`、`action`（`list`/`archived`/`archive`/`restore`）、`task_id`、`offset`、`scope_id` | 列出与归档本机 MCP 任务记录，不删除 DSH 对话 |
+| `dsh_list_models` | 无 | 列出默认模型、回退顺序、冷却中模型、权限模式与服务商/模型清单（不含密钥） |
+
+### `DSH_MCP_CAPABILITIES=1` 时注册（5）
+
+| 工具 | 主要参数 | 说明 |
+| --- | --- | --- |
+| `dsh_doctor` | 无 | 静态本地环境报告，不启动程序、不暴露路径 |
+| `dsh_capabilities` | `cwd` | 检查 profile 元数据与能力清单，不激活任何能力 |
+| `dsh_list_plugins` | 无 | 按 profile 列出插件包名，仅显式受信任的 headless 包可运行 |
+| `dsh_list_skills` | `cwd` | 列出技能名与作用域，不返回技能正文 |
+| `dsh_refresh` | 无 | 只刷新静态发现，已运行的执行端保持固定 |
+
+### 插件模式注册（8）
+
+插件模式由 `DSH_MCP_PLUGIN_MODE=1` 开启；委派类工具额外受 `DSH_MCP_DELEGATION`（默认 `1`）控制。
+
+| 工具 | 主要参数 | 说明 |
+| --- | --- | --- |
+| `dsh_ready` | `cwd`、`scope_id` | 委派前发现本机 DSH 能力、限额与插件就绪情况，不调用模型 |
+| `dsh_delegate` | `goal`、`cwd`、`scope_id`、`parallel_goals`、`continue_from`、`request_id`、`write`、`verify_files`、`token_budget`、`strategy`、`max_repairs`、`wait_seconds`（默认 5） | 按目标委派任务，支持最多 2 个并发只读目标与相同请求复用 |
+| `dsh_follow` | `run_id`、`scope_id`、`wait_seconds`（默认 10，上限 120）、`after_seq`（默认 0） | 等待运行收敛；传 `after_seq` 增量取回事件、`next_seq` 与 `has_more` |
+| `dsh_list_pending_interactions` | `cwd`、`scope_id`、`job_id` | 列出当前作用域的待处理审批/提问 |
+| `dsh_respond_interaction` | `cwd`、`scope_id`、`job_id`、`interaction_id`、`decision`、`answer` | 答复绑定作用域、目录与作业的审批/提问 |
+| `dsh_read_events` | `cwd`、`scope_id`、`run_id`、`job_id`、`after_seq`（默认 0）、`limit`（默认 100） | 按 `seq` 升序只读分页读取持久化事件流 |
+| `dsh_panel` | `cwd`、`scope_id`、`task_id` | 打开内嵌「DSH 控制台」/任务面板（仅支持 MCP Apps 的宿主可见） |
+| `dsh_progress` | `cwd`、`scope_id`、`task_id`、`job_id` | 显示单个作业的实时进度卡片（仅支持 MCP Apps 的宿主可见） |
+
+### app-only（3）
+
+仅出现在支持 MCP Apps 的宿主控制台内（`visibility=["app"]`），模型工具列表中不可见。
+
+| 工具 | 主要参数 | 说明 |
+| --- | --- | --- |
+| `dsh_view` | `code`、`page` | 读取一次性作用域视图或本机兼容记录 |
+| `dsh_control` | `code`、`job_id`、`action`、`instructions`、`confirmed` | 在作用域视图内执行已确认的作业操作 |
+| `dsh_runtime_config` | `action`（`get`/`save`/`check_update`）、`config` | 读取/保存实时配置，或触发「检查更新」 |
+
+宿主不支持 MCP Apps 时，上述 5 个面板类工具（`dsh_panel`、`dsh_progress`、`dsh_view`、`dsh_control`、`dsh_runtime_config`）会从 `tools/list` 中隐藏，调用方应回退到 `dsh_jobs` 与 `dsh_get_task`。
+
 ## 升级
 
 ```powershell
@@ -87,6 +141,11 @@ python -m ops.m0_package <现有插件目录> --upgrade
 - **配置与回滚提示**：
   - `DSH_HOME/mcp-runtime-config.json` 校验失败（未知键、非法取值或损坏 JSON）时会回退为默认配置，控制台「实时配置」页面会显示显式警告横幅与原因。
   - 若将程序回滚至旧版本并读取新版本生成的 `mcp-bridge-policy.json`，未知键会触发 fail-closed 拒绝（`Unknown policy setting`），回滚时请同步恢复匹配的策略文件。
+- **升级前备份**：先结束在途任务并关闭客户端，再复制保存以下文件（`<namespace>` 为 `DSH_HOME/mcp-bridge-dev/` 下的本地命名空间目录）：
+  - `DSH_HOME/mcp-bridge-policy.json`（或 `DSH_MCP_POLICY` 指向的策略文件）
+  - `DSH_HOME/mcp-bridge-dev/<namespace>/tasks.sqlite`
+  - `DSH_HOME/mcp-bridge-dev/<namespace>/jobs.sqlite`
+- **安全回滚**：停止桥接与客户端 → 安装旧版本（`python -m pip install <旧 wheel>`）→ 用 `python -m ops.m0_package <插件目录> --upgrade` 重建旧插件 → 恢复上面的策略与两个 SQLite 文件（SQLite 结构迁移只向前，新库配旧程序可能无法读取）→ 重启后执行 `dsh-mcp doctor` 复核。
 - **校验 Release 产物**：每个 `v*` tag 自动构建并附带 `.whl`、`dsh-mcp-source.zip`、`dsh-mcp-antigravity-plugin.zip` 与 `SHA256SUMS.txt`，下载后建议核对 SHA-256。
 
 ## 配置与进阶功能
@@ -158,6 +217,36 @@ python -m ops.m0_package <现有插件目录> --upgrade
 </details>
 
 <details>
+<summary><strong>控制台版本栏与「检查更新」</strong></summary>
+
+- 控制台顶部版本栏显示桥接版本、插件版本、DSH CLI 版本与数据库 schema 版本；`dsh-mcp --version` 在命令行输出同样的桥接与插件版本。
+- 「检查更新」读取 GitHub Releases 并与当前版本比较，支持预发布版本排序（例如 `2.1.0rc10 > 2.1.0rc9`，正式版高于同号预发布版）。
+- 结果缓存在独立文件 `DSH_HOME/mcp-bridge-dev/update-check-cache.json`，不写入 `mcp-runtime-config.json`，也不改动策略文件。
+- 离线或触发 GitHub 限流时不会中断，而是返回 `offline` / `rate_limited` 状态并展示上次缓存结果，其他本地功能不受影响。
+- 按当前安装方式（wheel / editable / source / 插件包）给出对应升级命令并支持一键复制；桥接**不会**自动下载、替换或覆盖正在运行的进程与文件。
+
+</details>
+
+<details>
+<summary><strong>审批/提问工具、增量事件与只读事件流</strong></summary>
+
+- `dsh_follow(after_seq)` 返回增量事件、`next_seq` 与 `has_more`，长任务建议单次传 `wait_seconds=60`–`120`；作业等待人工答复时状态为 `input_required`。
+- 用 `dsh_list_pending_interactions` 查看当前作用域的待处理审批/提问，用 `dsh_respond_interaction` 提交答复；答复必须匹配作用域、目录与 `job_id`，过期或不匹配一律拒绝。
+- `dsh_read_events` 只读读取持久化事件流（`seq` 升序、游标分页、按作用域隔离），用于复核执行过程与审计。
+- 这些工具仅在插件模式下注册（`DSH_MCP_PLUGIN_MODE=1`），不改变默认只读策略。
+
+</details>
+
+<details>
+<summary><strong>可选实验 ACP 适配器（默认关闭）</strong></summary>
+
+- `dsh_mcp/acp.py` 提供最小的 ACP（Agent Client Protocol）JSON-RPC 2.0 stdio 适配器，**默认关闭**，且尚未在真机桌面环境完成验收。
+- 执行端选择由 `backends.select_backend` 决定：`auto` 只选择已验证执行端；显式请求 `acp` 但未验证时返回 `backend_unverified`，只有显式传 `allow_unverified=True` 且能力满足时才允许，并在结果中标记 `experimental=True`。
+- 当前能力矩阵中 ACP 支持流式事件、会话恢复与审批往返，不支持加载已有会话；启用前请先在测试项目验证。
+
+</details>
+
+<details>
 <summary><strong>本地只读管理面板</strong></summary>
 
 ```powershell
@@ -167,6 +256,33 @@ python -m dsh_mcp dashboard
 自动打开浏览器查看本机作业、会话与用量面板。严格隔离模式需传 `--task-id`，反重力作用域再传 `--scope-id`。按 `Ctrl+C` 退出。
 
 </details>
+
+## 常见问题与排障
+
+遇到异常时，建议先跑这三条命令定位：
+
+```powershell
+dsh-mcp --version
+dsh-mcp doctor
+dsh-mcp doctor --probe
+```
+
+- `dsh-mcp --version` 核对桥接与插件版本是否匹配；
+- `dsh-mcp doctor` 检查依赖、路径、策略与 `plugin_version_mismatch`；`--json` 便于机器读取，退出码 `2` 表示需要处理；
+- `dsh-mcp doctor --probe` 在临时目录探测 Node 与 DSH CLI 兼容性，不修改本机配置。
+
+### 常见错误码
+
+| 错误码 | 含义 | 处理方式 |
+| --- | --- | --- |
+| `policy_denied` | 目录、服务商、权限模式或插件未被本机策略允许，或策略在运行中变更 | 检查 `mcp-bridge-policy.json` 的 `roots`、`providers`、`maximum`、`native_plugins`，修改后重启桥接 |
+| `plugin_version_mismatch` | 插件包内的 `dsh_mcp` 与 `bundle_version.json` 或已安装包版本不一致 | 重新执行 `python -m ops.m0_package <插件目录> --upgrade`，或升级 pip 包后重启客户端 |
+| `job_mismatch` | 审批/提问答复的作用域、目录或 `job_id` 与目标不匹配 | 用 `dsh_list_pending_interactions` 重新取当前作用域的待处理项后再答复 |
+| `backend_unverified` | 请求了尚未验证的执行端（如 ACP）且未显式允许 | 使用默认 `headless`，或确认风险后显式传 `allow_unverified=True` |
+| `invalid_input` | 参数不合法、任务标识含敏感内容、交互状态非法或配置 JSON 非法 | 按返回信息修正参数后重试 |
+| `scope_conflict` | 事件写入与既有记录冲突（跨作用域 `event_id` 冲突） | 刷新作用域后重新提交，不要复用其他作用域的标识 |
+| `submission_uncertain` | 派发结果不确定（连接中断或响应丢失），作业可能已提交 | 先用 `dsh_jobs` 核对再决定是否重试，切勿更换标识重复提交 |
+| `offline` / `rate_limited` | 检查更新无法连接 GitHub 或被限流 | 稍后重试；仅影响版本检查，本地任务不受影响，必要时改用 Release 页面手动下载 |
 
 ## 安全与隐私
 

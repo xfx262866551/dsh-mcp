@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-from . import events, scheduler, sessions, transport, pricing, worktrees, repair, context, runtime_config
+from . import __version__, events, scheduler, sessions, transport, pricing, worktrees, repair, context, runtime_config
 from .execution import _parse_dsh_jsonl, _kill_process_tree, _classify_provider_error
 from .scheduler import _ACTIVE, _LIMIT, _OWNER, _save, _read, _alive
 from .verification import _TESTS, _acceptance, _verify
@@ -1960,7 +1960,7 @@ def dsh_jobs(cwd: str="", limit: int=15, active_only: bool=False, scope_id: str=
             jobs.append(context.scrub_public_session(_public(row),POLICY.memory_isolation))
             if len(jobs)>=max(1,min(50,limit)):
                 break
-    return json.dumps(dict(version="2.1.0rc9",max_parallel=_LIMIT,jobs=guard.clean(jobs)),ensure_ascii=False)
+    return json.dumps(dict(version=__version__,max_parallel=_LIMIT,jobs=guard.clean(jobs)),ensure_ascii=False)
 
 
 if _EXTENDED:

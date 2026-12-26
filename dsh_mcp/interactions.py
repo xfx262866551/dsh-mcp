@@ -101,7 +101,7 @@ def _retry_store(call, fallback):
 
 def _norm_cwd(value):
     if not isinstance(value, str) or not value.strip():
-        value = str(value or "")
+        raise ValueError("cwd must be a non-empty path string")
     return os.path.normcase(os.path.abspath(value))
 
 
@@ -188,7 +188,19 @@ def _store(target, immediate=True):
                 db.commit()
         return
     with sessions.index(Path(target)) as db:
-        yield db
+        started = False
+        if immediate and not db.in_transaction:
+            db.execute("BEGIN IMMEDIATE")
+            started = True
+        try:
+            yield db
+        except BaseException:
+            if started and db.in_transaction:
+                db.rollback()
+            raise
+        else:
+            if started and db.in_transaction:
+                db.commit()
 
 
 def _fail(reason, interaction_id="", **extra):
@@ -246,8 +258,11 @@ def create_interaction(target, kind, scope_id, cwd, job_id, task_id, prompt,
         return result
 
     def execute():
-        with _store(target) as db:
-            return action(db)
+        try:
+            with _store(target) as db:
+                return action(db)
+        except sqlite3.IntegrityError as exc:
+            return _fail("duplicate", iid, error=type(exc).__name__)
 
     def fallback(reason, error):
         return _fail(reason, iid, error=type(error).__name__ if error is not None else "")
@@ -316,9 +331,10 @@ def list_pending(target, scope_id, cwd="", job_id="", now=None):
 
 def respond_interaction(target, interaction_id, scope_id, cwd, decision,
                         answer=None, now=None, job_id=""):
-    """Atomically record an approval/question response with strict scope checks.
+    """Atomically record an approval/question response with strict scope/job checks.
 
-    Scope, cwd or job mismatches answer not_found without leaking target state.
+    Scope or cwd mismatches answer not_found without leaking target state; an
+    empty job_id is invalid_input and a mismatched job_id is job_mismatch.
     """
     stamp = _finite(now if now is not None else time.time(), "now")
     iid = str(interaction_id or "")
@@ -333,8 +349,10 @@ def respond_interaction(target, interaction_id, scope_id, cwd, decision,
             return _fail("not_found", iid)
         if record["scope_id"] != scope or record["cwd"] != normalized_cwd:
             return _fail("not_found", iid)
-        if job and record["job_id"] != job:
-            return _fail("not_found", iid)
+        if not job:
+            return _fail("invalid_input", iid, error="job_id is required")
+        if record["job_id"] != job:
+            return _fail("job_mismatch", iid)
         if record["status"] != "pending":
             return _fail("already_resolved", iid, status=record["status"],
                          decision=record["decision"], response=record["response"])
@@ -400,20 +418,24 @@ def respond_interaction(target, interaction_id, scope_id, cwd, decision,
     return _retry_store(execute, fallback)
 
 
-def cancel_interactions(target, job_id, scope_id="", reason="job_cancelled", now=None,
-                        allow_all_scopes=False):
+def cancel_interactions(target, job_id="", scope_id="", reason="job_cancelled", now=None,
+                        allow_all_scopes=False, cancel_all=False):
     """Cancel every pending interaction belonging to a job inside one scope.
 
     An empty scope_id is rejected unless allow_all_scopes=True is passed explicitly.
+    An empty job_id is rejected unless cancel_all=True is passed explicitly, so a
+    scope's pending records cannot be wiped by an omitted job_id by accident.
     """
     scope = str(scope_id or "")
     if not scope and not allow_all_scopes:
         raise ValueError("scope_id is required to cancel interactions")
-    stamp = _finite(now if now is not None else time.time(), "now")
     job = str(job_id or "")
+    if not job and not cancel_all:
+        raise ValueError("job_id is required unless cancel_all=True")
+    stamp = _finite(now if now is not None else time.time(), "now")
     label = policy.scrub(str(reason or "job_cancelled"))
-    clauses = ["job_id=?", "status='pending'"]
-    args = [job]
+    clauses = ["status='pending'"] if cancel_all else ["job_id=?", "status='pending'"]
+    args = [] if cancel_all else [job]
     if scope:
         clauses.append("scope_id=?")
         args.append(scope)
@@ -446,32 +468,54 @@ def cancel_interactions(target, job_id, scope_id="", reason="job_cancelled", now
     return _retry_store(execute, fallback)
 
 
-def consume_approval(target, interaction_id, scope_id, cwd, job_id):
-    """Consume an approval exactly once for the matching scope, cwd and job."""
+def consume_approval(target, interaction_id, scope_id, cwd, job_id, now=None):
+    """Consume an approval once for the matching scope, cwd and job before expiry."""
     iid = str(interaction_id or "")
     scope = str(scope_id or "")
     normalized_cwd = _norm_cwd(cwd)
     job = str(job_id or "")
+    stamp = _finite(now if now is not None else time.time(), "now")
 
     def action(db):
-        cursor = db.execute(
-            "UPDATE interactions SET consumed=1 WHERE interaction_id=? AND scope_id=? "
-            "AND cwd=? AND job_id=? AND kind='approval' AND status='approved' AND consumed=0",
-            (iid, scope, normalized_cwd, job))
-        if cursor.rowcount == 1:
-            return dict(ok=True, interaction_id=iid, consumed=True, status="approved")
         record = _select(db, iid)
         if record is None:
             return _fail("not_found", iid, consumed=False)
         if record["scope_id"] != scope or record["cwd"] != normalized_cwd:
             return _fail("not_found", iid, consumed=False)
-        if record["job_id"] != job:
+        if not job or record["job_id"] != job:
             return _fail("job_mismatch", iid, consumed=False)
+        if record["status"] == "approved" and not record["consumed"] and stamp >= record["expires_at"]:
+            cursor = db.execute(
+                "UPDATE interactions SET status='expired', resolved_at=?, reason='expired' "
+                "WHERE interaction_id=? AND status='approved' AND consumed=0",
+                (stamp, iid))
+            if cursor.rowcount == 1:
+                _emit(db, record, "expired",
+                      payload=dict(reason="expired", expires_at=record["expires_at"]),
+                      created_at=stamp)
+            return _fail("expired", iid, status="expired", consumed=False)
         if record["status"] != "approved":
             return _fail("not_approved", iid, status=record["status"], consumed=False)
         if record["consumed"]:
             return _fail("already_consumed", iid, status=record["status"], consumed=True)
-        return _fail("consume_failed", iid, status=record["status"], consumed=False)
+        cursor = db.execute(
+            "UPDATE interactions SET consumed=1 WHERE interaction_id=? AND scope_id=? "
+            "AND cwd=? AND job_id=? AND kind='approval' AND status='approved' AND consumed=0",
+            (iid, scope, normalized_cwd, job))
+        if cursor.rowcount != 1:
+            return _fail("consume_failed", iid, status=record["status"], consumed=False)
+        audit_payload = dict(interaction_id=iid, kind="approval", status="approved",
+                             decision=record["decision"], consumed=True,
+                             job_id=job, cwd=normalized_cwd)
+        try:
+            event = events.append_event(
+                db, event_id=f"{iid}:consumed", kind="interaction_consumed",
+                scope_id=scope, run_id=record["run_id"] or "", job_id=job,
+                task_id=record["task_id"], payload=audit_payload, created_at=stamp)
+        except Exception:
+            event = dict(ok=False, reason="write_failed")
+        return dict(ok=True, interaction_id=iid, consumed=True, status="approved",
+                    consumed_at=stamp, event=event)
 
     def execute():
         with _store(target) as db:

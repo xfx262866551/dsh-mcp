@@ -9,7 +9,7 @@ A Windows-only MCP bridge connecting trusted local MCP clients (such as Antigrav
 
 [中文](README.md) · [Releases](https://github.com/xfx262866551/dsh-mcp/releases) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [License](LICENSE)
 
-> Current version: `2.1.0rc9` (Antigravity plugin `0.9.0`) · License: MIT
+> Current version: `2.1.0rc10` (Antigravity plugin `0.9.0`) · License: MIT
 
 ---
 
@@ -48,6 +48,8 @@ python -m pip install .
 dsh-mcp doctor
 ```
 
+Use `dsh-mcp --version` to print the bridge and Antigravity plugin versions.
+
 If multiple DSH or Node candidates exist on your machine, select trusted paths explicitly and save them:
 
 ```powershell
@@ -75,6 +77,58 @@ Without the Antigravity plugin, adapt [examples/stdio.json](examples/stdio.json)
 
 Never register two DSH bridge instances in the same client.
 
+## MCP Tool Reference
+
+**22** tools in total, grouped by registration condition. All tools are exposed over stdio unless noted.
+
+### Always registered (6)
+
+| Tool | Main parameters | Purpose |
+| --- | --- | --- |
+| `dsh_run` | `task`, `cwd`, `permission_mode`, `approval_policy`, `session_id`, `provider`, `model`, `reasoning_effort`, `add_dirs`, `task_id`, `temporary`, `handoff_summary`, `verify_suite`, `verify_files`, `token_budget`, `depends_on`, `resume_job_id`, `routing_mode`, `expected_input_tokens`, `expected_output_tokens`, `worktree`, `max_repairs`, `repair_cost_limit`, `handoff`, `compact`, `timeout_sec` (default 300) | Run one DSH headless task synchronously |
+| `dsh_start_task` | Same as `dsh_run`, `timeout_sec` defaults to 900 | Submit work asynchronously and poll with `dsh_get_task` |
+| `dsh_get_task` | `job_id`, `cancel`, `compact`, `scope_id`, `task_id` | Poll live phase, usage and result, or cancel a job |
+| `dsh_jobs` | `cwd`, `limit` (default 15), `active_only`, `scope_id`, `task_id` | List recent jobs and session checkpoints |
+| `dsh_sessions` | `cwd`, `action` (`list`/`archived`/`archive`/`restore`), `task_id`, `offset`, `scope_id` | List or archive local MCP task records; never deletes DSH chats |
+| `dsh_list_models` | none | List the default model, fallback order, cooling-down models, permission modes, and provider/model pairs (no API keys) |
+
+### Registered with `DSH_MCP_CAPABILITIES=1` (5)
+
+| Tool | Main parameters | Purpose |
+| --- | --- | --- |
+| `dsh_doctor` | none | Static local environment report; launches nothing and exposes no paths |
+| `dsh_capabilities` | `cwd` | Inspect profile metadata and capability inventory without activating anything |
+| `dsh_list_plugins` | none | List plugin package names per profile; only explicitly trusted headless packages can run |
+| `dsh_list_skills` | `cwd` | List skill names and scopes without returning skill instructions |
+| `dsh_refresh` | none | Refresh static discovery only; the running backend stays pinned |
+
+### Registered in plugin mode (8)
+
+Plugin mode is enabled by `DSH_MCP_PLUGIN_MODE=1`; the delegation tools are additionally gated by `DSH_MCP_DELEGATION` (default `1`).
+
+| Tool | Main parameters | Purpose |
+| --- | --- | --- |
+| `dsh_ready` | `cwd`, `scope_id` | Discover local DSH capabilities, limits and plugin readiness before delegating; no model call |
+| `dsh_delegate` | `goal`, `cwd`, `scope_id`, `parallel_goals`, `continue_from`, `request_id`, `write`, `verify_files`, `token_budget`, `strategy`, `max_repairs`, `wait_seconds` (default 5) | Delegate goals with up to two concurrent read-only goals and identical-request reuse |
+| `dsh_follow` | `run_id`, `scope_id`, `wait_seconds` (default 10, max 120), `after_seq` (default 0) | Wait for a run to converge; pass `after_seq` for incremental events, `next_seq` and `has_more` |
+| `dsh_list_pending_interactions` | `cwd`, `scope_id`, `job_id` | List pending approvals/questions in the current scope |
+| `dsh_respond_interaction` | `cwd`, `scope_id`, `job_id`, `interaction_id`, `decision`, `answer` | Answer an approval/question bound to scope, directory and job |
+| `dsh_read_events` | `cwd`, `scope_id`, `run_id`, `job_id`, `after_seq` (default 0), `limit` (default 100) | Read the persisted event stream in ascending `seq` order, paginated and read-only |
+| `dsh_panel` | `cwd`, `scope_id`, `task_id` | Open the embedded DSH Console / task panel (visible only to MCP Apps hosts) |
+| `dsh_progress` | `cwd`, `scope_id`, `task_id`, `job_id` | Show a live progress card for one job (visible only to MCP Apps hosts) |
+
+### App-only (3)
+
+Available only inside MCP Apps host consoles (`visibility=["app"]`); hidden from the model tool list.
+
+| Tool | Main parameters | Purpose |
+| --- | --- | --- |
+| `dsh_view` | `code`, `page` | Read an ephemeral scoped view or local compatibility records |
+| `dsh_control` | `code`, `job_id`, `action`, `instructions`, `confirmed` | Apply a confirmed job action inside a scoped view |
+| `dsh_runtime_config` | `action` (`get`/`save`/`check_update`), `config` | Read/save live config or trigger the update check |
+
+When the host does not support MCP Apps, all five panel tools (`dsh_panel`, `dsh_progress`, `dsh_view`, `dsh_control`, `dsh_runtime_config`) are hidden from `tools/list`; callers should fall back to `dsh_jobs` and `dsh_get_task`.
+
 ## Upgrading
 
 ```powershell
@@ -87,6 +141,13 @@ python -m ops.m0_package <existing-plugin-folder> --upgrade
 - **Configuration & rollback notes**:
   - When `DSH_HOME/mcp-runtime-config.json` fails validation (unknown key, invalid value, or broken JSON), the bridge falls back to defaults and the Live Config page renders an explicit warning banner with the reason.
   - Rolling back to an older build against a newer `mcp-bridge-policy.json` fails closed on unknown keys (`Unknown policy setting`); restore the matching policy file when rolling back.
+- **Back up before upgrading**: Stop active tasks and close the client first, then copy:
+  - `DSH_HOME/mcp-bridge-policy.json` (or the file pointed to by `DSH_MCP_POLICY`)
+  - `DSH_HOME/mcp-bridge-dev/<namespace>/tasks.sqlite`
+  - `DSH_HOME/mcp-bridge-dev/<namespace>/jobs.sqlite`
+
+  `<namespace>` is the local namespace directory under `DSH_HOME/mcp-bridge-dev/`.
+- **Safe rollback**: stop the bridge and client → install the previous build (`python -m pip install <old wheel>`) → rebuild the old plugin with `python -m ops.m0_package <plugin-folder> --upgrade` → restore the policy and both SQLite files (schema migrations are forward-only, so a newer database may not open in an older build) → restart and re-check with `dsh-mcp doctor`.
 - **Release verification**: Every `v*` tag publishes the `.whl`, `dsh-mcp-source.zip`, `dsh-mcp-antigravity-plugin.zip`, and `SHA256SUMS.txt`. Verify the SHA-256 checksums after downloading.
 
 ## Configuration & Advanced Features
@@ -158,6 +219,36 @@ The default policy allows **read-only** access to the launch directory and defau
 </details>
 
 <details>
+<summary><strong>Console version bar & "Check for updates"</strong></summary>
+
+- The console header shows bridge version, plugin version, DSH CLI version, and database schema version; `dsh-mcp --version` prints the same bridge and plugin versions from the command line.
+- The update check reads GitHub Releases and compares it with the current version, including pre-release ordering (for example `2.1.0rc10 > 2.1.0rc9`, and a final release ranks above its pre-releases).
+- Results are cached in the dedicated file `DSH_HOME/mcp-bridge-dev/update-check-cache.json`; it is never written into `mcp-runtime-config.json` and never touches policy files.
+- Being offline or rate-limited by GitHub does not break anything: the result reports `offline` / `rate_limited` and shows the last cached result, while all local features keep working.
+- The matching upgrade command is derived from the install mode (wheel / editable / source / plugin bundle) and can be copied with one click; the bridge **never** downloads, replaces, or overwrites files of a running process automatically.
+
+</details>
+
+<details>
+<summary><strong>Approval/question tools, incremental events & read-only event stream</strong></summary>
+
+- `dsh_follow(after_seq)` returns incremental events, `next_seq`, and `has_more`; for long runs prefer a single call with `wait_seconds=60`–`120`. A job waiting for a human answer reports `input_required`.
+- Use `dsh_list_pending_interactions` to list pending approvals/questions in the current scope and `dsh_respond_interaction` to answer; the answer must match scope, directory, and `job_id`, and stale or mismatched replies are rejected.
+- `dsh_read_events` reads the persisted event stream read-only (ascending `seq`, cursor pagination, scope isolation) for review and audit.
+- These tools are registered only in plugin mode (`DSH_MCP_PLUGIN_MODE=1`) and do not change the read-only default policy.
+
+</details>
+
+<details>
+<summary><strong>Optional experimental ACP adapter (disabled by default)</strong></summary>
+
+- `dsh_mcp/acp.py` provides a minimal ACP (Agent Client Protocol) JSON-RPC 2.0 stdio adapter. It is **disabled by default** and has not been validated on a real desktop installation.
+- Backend selection goes through `backends.select_backend`: `auto` only picks verified backends; requesting `acp` explicitly while unverified returns `backend_unverified`, and it is allowed only with an explicit `allow_unverified=True` plus satisfied capabilities, in which case results are marked `experimental=True`.
+- In the current capability matrix ACP supports streaming events, session resume, and approval round-trips, but not loading an existing session; validate it in a test project before relying on it.
+
+</details>
+
+<details>
 <summary><strong>Local read-only dashboard</strong></summary>
 
 ```powershell
@@ -167,6 +258,33 @@ python -m dsh_mcp dashboard
 Opens a browser view of local jobs, sessions, and usage. Pass `--task-id` in strict mode and `--scope-id` for scoped runs. Stop with `Ctrl+C`.
 
 </details>
+
+## FAQ & Troubleshooting
+
+When something looks wrong, run these three commands first:
+
+```powershell
+dsh-mcp --version
+dsh-mcp doctor
+dsh-mcp doctor --probe
+```
+
+- `dsh-mcp --version` confirms the bridge and plugin versions match;
+- `dsh-mcp doctor` checks dependencies, paths, policy, and `plugin_version_mismatch`; add `--json` for machine-readable output, and exit code `2` means action is needed;
+- `dsh-mcp doctor --probe` checks Node and DSH CLI compatibility in a temporary home without modifying local configuration.
+
+### Common error codes
+
+| Error code | Meaning | What to do |
+| --- | --- | --- |
+| `policy_denied` | The directory, provider, permission mode, or plugin is not allowed by local policy, or policy changed while running | Review `roots`, `providers`, `maximum`, and `native_plugins` in `mcp-bridge-policy.json`, then restart the bridge |
+| `plugin_version_mismatch` | The bundled `dsh_mcp` does not match `bundle_version.json` or the installed package | Re-run `python -m ops.m0_package <plugin-folder> --upgrade`, or upgrade the pip package and restart the client |
+| `job_mismatch` | An approval/question reply does not match the target scope, directory, or `job_id` | Re-list pending interactions in the current scope with `dsh_list_pending_interactions`, then answer |
+| `backend_unverified` | An unverified backend (such as ACP) was requested without explicit opt-in | Use the default `headless` backend, or pass `allow_unverified=True` after accepting the risk |
+| `invalid_input` | Invalid parameters, sensitive task identifiers, invalid interaction state, or malformed config JSON | Correct the input described in the response and retry |
+| `scope_conflict` | An event write conflicts with an existing record (cross-scope `event_id` collision) | Refresh the scope and resubmit; never reuse identifiers from another scope |
+| `submission_uncertain` | Dispatch outcome is unknown (dropped connection or lost response); the job may already exist | Check `dsh_jobs` before retrying, and never retry under a different identifier |
+| `offline` / `rate_limited` | The update check cannot reach GitHub or is rate-limited | Retry later; only the version check is affected, local tasks keep working, or download from the Releases page manually |
 
 ## Security & Privacy
 

@@ -12,7 +12,8 @@ body{overflow-wrap:anywhere}main{margin:14px auto;width:94%}
 #card meter{width:100%}#card p{margin:8px 0}
 textarea{width:100%;min-height:86px;background:inherit;color:inherit;border:1px solid #8594ab;border-radius:6px;padding:9px}
 #action{margin-top:20px}#action button{margin:6px 0}#feedback{color:#13766c}
-:root[data-theme=dark]{color-scheme:dark}
+#updatePane a{color:inherit}
+:root[data-theme=dark]{color-scheme:dark;--bg:#111b29;--fg:#edf4ff;--card:#1c2c40;--line:#33455d;--muted:#b8cbe1;--header:#0d1725;--soft:#162438;--hover:#244356;--warn-bg:#3a2a12;--warn-fg:#ffd08a;--warn-line:#d8a72b;--grid:#33455d}
 [data-theme=dark] body,[data-theme=dark] th{background:#111b29;color:#edf4ff}
 [data-theme=dark] :is(section,dialog,.hole,button,select,input){background:#1c2c40;color:#edf4ff;border-color:#38516d}
 [data-theme=dark] :is(small,.sub,.legend,.bar span,.blank){color:#b8cbe1}
@@ -22,6 +23,10 @@ textarea{width:100%;min-height:86px;background:inherit;color:inherit;border:1px 
 [data-theme=dark] .badge{color:white!important}
 [data-theme=dark] #feedback{color:#7cddcb}
 [data-theme=dark] #cfgOnboard{background:#244356;border-left-color:#4cdbca}
+[data-theme=dark] :is(#updatePane,.cfgGroup,dialog,textarea,code){background:#1c2c40;color:#edf4ff;border-color:#38516d}
+[data-theme=dark] :is(#cfgWarning,#warning,#updatePane .updWarn){background:#3a2a12;color:#ffd08a}
+[data-theme=dark] .preChip{background:#2c3d67;color:#cfe0ff}
+[data-theme=dark] .policyOff{color:#ffd08a}
 @media(max-width:600px){
  .bar span{white-space:nowrap;bottom:-20px;font-size:10px}.graphs{padding-bottom:30px}
  .stats div{padding:0 8px}.stats strong{font-size:20px}
@@ -61,7 +66,8 @@ function clearView(){
   epoch++;page=0;code='';data=null;busy=false;$('dialog').close();$('main').hidden=inline;
   $('#card').hidden=true;$('#link').hidden=!inline;$('#code').value='';$('#code').type='password';
   $('#bind').hidden=false;$('#reveal').hidden=true;$('#reveal').textContent='显示查看码';
-  for(const k of ['#card','tbody','article','#metrics','#donut','#bars'])$(k).replaceChildren();
+  for(const k of ['#card','tbody','article','#metrics','#donut','#bars','#updatePane']){const el=$(k);if(el)el.replaceChildren()}
+  const up=$('#updatePane');if(up)up.hidden=true;
   resize()
 }
 function bind(value){
@@ -88,7 +94,8 @@ window.addEventListener('message',e=>{
 async function tool(name,args){
   const res=await request('tools/call',{name,arguments:args});
   if(res.isError)throw Error('tool');
-  return JSON.parse(res.content[0].text)
+  const raw=res.content&&res.content[0]?res.content[0].text:'';
+  try{return JSON.parse(raw)}catch{return {ok:false,error:'invalid_response',message:'宿主返回了非 JSON 响应'}}
 }
 function showCard(r){
   const card=$('#card');card.hidden=false;
@@ -112,9 +119,11 @@ async function load(){
     $('#hint').textContent=code?'本机会话 · 请勿分享查看码':'本机开发版实时记录';
     $('#mode').textContent=data.strict?'严格隔离':'本机实时';
     $('#stamp').textContent='上次更新 '+clock(data.now);$('main').hidden=inline;
+    renderVersionBar(data.version_info,data.runtime_status);
+    if(data.runtime_status)renderConfigWarning(data.runtime_status.status,data.runtime_status.error,data.runtime_status.warning);
     listing();if(inline)showCard(data.jobs[0]);else summary()
-  }catch{
-    if(stamp===epoch){clearView();$('#hint').textContent='无法连接。请在原对话中重新打开面板或检查配置。'}
+  }catch(e){
+    if(stamp===epoch){clearView();$('#hint').textContent='无法连接：'+(e&&e.message&&e.message!=='scope'?e.message:'请在原对话中重新打开面板或检查配置。')}
   }finally{if(stamp===epoch)busy=false}
 }
 function attachControls(r){
@@ -162,26 +171,29 @@ function renderConfigRows(cfgData){
   const allowTip=cfgData.policy_providers&&cfgData.policy_providers.length?'策略白名单：'+cfgData.policy_providers.join(', '):'仅默认服务商';
   $('#cfgStatus').textContent='状态：'+cfgData.status+' · DSH 桌面权限：'+(cfgData.dsh_permission||'未知')+' · 生效权限：'+cfgData.effective_permission+(cfgData.superagent?' (Superagent)':'')+' · 当前主选：'+top+' · '+allowTip;
   const cw=$('#cfgWarning');if(cw){const bad=cfgData.status==='invalid';cw.hidden=!bad;if(bad)cw.textContent='实时配置校验失败，已回退保守预算 100000/300000（非新装默认 0/0）。原因：'+(cfgData.error||'配置内容无效')+'。处理建议：'+(cfgData.warning||'修正配置文件后重新保存。')}
+  renderVersionBar(cfgData.version_info||cfgData.version,cfgData.runtime_status||{status:cfgData.status,budget_mode:cfgData.budget_mode});
   const qmap=new Map((cfgData.config.queue||[]).map(x=>[x.provider+'::'+x.model,x]));
   const tb=$('#cfgQueue');tb.replaceChildren();
   for(const m of cfgData.discovered||[]){
-    const q=qmap.get(m.provider+'::'+m.model)||{weight:100,enabled:m.policyAllowed,reasoningEffort:(m.reasoningEfforts||[])[0]||''};
+    const allowed=m.policyAllowed!==false;
+    const q=qmap.get(m.provider+'::'+m.model)||{weight:100,enabled:allowed,reasoningEffort:(m.reasoningEfforts||[])[0]||''};
     const efforts=m.reasoningEfforts||[];
     const opts=['<option value="">默认</option>'].concat(efforts.map(e=>'<option value="'+esc(e)+'"'+(q.reasoningEffort===e?' selected':'')+'>'+esc(e)+'</option>'));
     if(q.reasoningEffort&&!efforts.includes(q.reasoningEffort))opts.push('<option value="'+esc(q.reasoningEffort)+'" selected>'+esc(q.reasoningEffort)+'</option>');
     const tr=tb.insertRow();
-    tr.innerHTML='<td><input type="checkbox" class="qe" '+(q.enabled?'checked':'')+'></td><td>'+esc(m.provider)+'</td><td>'+esc(m.model)+'</td><td>'+(m.policyAllowed?'允许':'受限 (不在策略白名单)')+'</td><td><input type="number" class="qw" min="1" max="1000" style="width:90px" value="'+(q.weight||100)+'"></td><td><select class="qr" style="width:120px">'+opts.join('')+'</select></td>';
-    tr.dataset.provider=m.provider;tr.dataset.model=m.model;
+    tr.className=allowed?'':'policyBlocked';
+    tr.innerHTML='<td><input type="checkbox" class="qe" '+((q.enabled&&allowed)?'checked ':'')+(allowed?'':'disabled title="策略白名单已禁用" ')+'></td><td>'+esc(m.provider)+'</td><td>'+esc(m.model)+'</td><td>'+(allowed?'允许':'<span class="policyOff">策略禁用（不在白名单）</span>')+'</td><td><input type="number" class="qw" min="1" max="1000" style="width:90px" value="'+(q.weight||100)+'"></td><td><select class="qr" style="width:120px">'+opts.join('')+'</select></td>';
+    tr.dataset.provider=m.provider;tr.dataset.model=m.model;tr.dataset.allowed=allowed?'1':'0';
   }
 }
-async function loadConfig(){
+async function loadConfig(keepMessage){
   if(!ready)return;
-  $('#cfgMsg').textContent='';
+  if(!keepMessage)$('#cfgMsg').textContent='';
   $('#main')?.removeAttribute?.('hidden');
   $('main').hidden=false;
   try{
     const res=await tool('dsh_runtime_config',{action:'get'});
-    if(!res||!res.ok)throw Error(res?.error||'读取失败');
+    if(!res||!res.ok)throw Error(res?.message||res?.error||'读取失败');
     renderConfigRows(res);resize()
   }catch(e){$('#cfgStatus').textContent='配置读取失败：'+(e.message||e)}
 }
@@ -189,19 +201,32 @@ async function saveConfig(){
   if(!ready)return;
   const queue=[];
   document.querySelectorAll('#cfgQueue tr').forEach(tr=>{
-    queue.push({provider:tr.dataset.provider,model:tr.dataset.model,enabled:tr.querySelector('.qe').checked,weight:Math.max(1,Math.min(1000,parseInt(tr.querySelector('.qw').value,10)||100)),reasoningEffort:tr.querySelector('.qr').value.trim()});
+    const cb=tr.querySelector('.qe');
+    queue.push({provider:tr.dataset.provider,model:tr.dataset.model,enabled:cb.disabled?false:cb.checked,weight:Math.max(1,Math.min(1000,parseInt(tr.querySelector('.qw').value,10)||100)),reasoningEffort:tr.querySelector('.qr').value.trim()});
   });
   const followHost=$('#cfgFollowCwd')?$('#cfgFollowCwd').checked:false;
   const roots=(!followHost&&$('#cfgRoots'))?$('#cfgRoots').value.split(/\r?\n/).map(s=>s.trim()).filter(Boolean):undefined;
   const readBudget=budgetValue('#cfgReadBudget',100000);
   const writeBudget=budgetValue('#cfgWriteBudget',300000);
   const config={permission_mode:$('#cfgPerm').value,superagent:$('#cfgSuper').checked,follow_host_cwd:followHost,agent_preset:$('#cfgPreset')?$('#cfgPreset').value:'',session_mode:$('#cfgSession').value,context_compact_mode:$('#cfgCompact').value,read_token_budget:readBudget,write_token_budget:writeBudget,queue};
-  if(roots&&roots.length)config.roots=roots;
+  if(roots!==undefined)config.roots=roots;
   try{
     const res=await tool('dsh_runtime_config',{action:'save',config});
-    if(!res||!res.ok)throw Error(res?.error||'保存失败');
+    if(!res||!res.ok)throw Error(res?.message||res?.error||'保存失败');
     renderConfigRows(res);$('#cfgMsg').textContent='已保存并热生效（反重力下次派发即生效）'
   }catch(e){$('#cfgMsg').textContent='保存失败：'+(e.message||e)}
+}
+let updateBusy=false;
+async function checkUpdate(){
+  if(!ready||updateBusy)return;updateBusy=true;const btn=$('#updateBtn');if(btn)btn.disabled=true;
+  const pane=$('#updatePane');if(pane){pane.hidden=false;pane.textContent='正在检查更新…'}
+  try{
+    const res=await tool('dsh_runtime_config',{action:'check_update'});
+    if(!res||res.ok===false)throw Error(res?.message||res?.error||'检查更新失败');
+    renderUpdate(res);
+  }catch(e){
+    renderUpdate({status:'error',current_version:(data&&data.version_info&&data.version_info.bridge_version)||'',message:'检查更新失败：'+(e&&e.message?e.message:'服务不可用'),warning:'升级前请先结束在途任务；Windows 文件锁可能阻止替换文件；升级后请重启。',checked_at:0,cached:false,install_mode:'',upgrade_command:'',release_url:'https://github.com/xfx262866551/dsh-mcp/releases'});
+  }finally{updateBusy=false;if(btn)btn.disabled=false}
 }
 async function init(){
  clearView();$('header').hidden=inline;
