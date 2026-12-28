@@ -149,6 +149,10 @@ def environment_disabled():
     return os.environ.get("DSH_MCP_CODEX_EXE", "").strip().casefold() == "off"
 
 
+def environment_auto():
+    return os.environ.get("DSH_MCP_CODEX_EXE", "").strip().casefold() == "auto"
+
+
 def enabled(config):
     return not environment_disabled() and config.get("codex_enabled", True) is not False
 
@@ -163,7 +167,7 @@ def resolve_executable(configured_path=""):
         if path is not None:
             return path, "config"
     pinned = os.environ.get("DSH_MCP_CODEX_EXE")
-    if pinned:
+    if pinned and not environment_auto():
         path = _codex_file(pinned)
         return (path, "env") if path is not None else (None, "missing")
     found = shutil.which("codex.exe")
@@ -227,9 +231,10 @@ def status(config=None, rules=None):
 
 def permitted(rules, configured_path=""):
     # An explicit DSH provider allowlist must not silently authorize another service.
+    # DSH_MCP_CODEX_EXE=auto opts in while keeping auto-discovery instead of a pinned path.
     if environment_disabled():
         return False
-    return (not rules.providers or bool(os.environ.get("DSH_MCP_CODEX_EXE"))
+    return (not rules.providers or bool(os.environ.get("DSH_MCP_CODEX_EXE", "").strip())
             or bool(configured_path))
 
 

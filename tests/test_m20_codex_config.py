@@ -289,6 +289,18 @@ class CodexWorkerTests(unittest.TestCase):
                     self.assertEqual(result["reason"], "codex_disabled")
                     launch.assert_not_called()
 
+    def test_environment_auto_opts_in_and_discovers_latest(self):
+        local_root = self.root / "local-auto"
+        older = self.make_exe("local-auto", "OpenAI", "Codex", "bin", "hash-old")
+        newer = self.make_exe("local-auto", "OpenAI", "Codex", "bin", "hash-new")
+        os.utime(older, (1000, 1000))
+        os.utime(newer, (2000, 2000))
+        rules = policy.Policy((self.root,), providers=("only-dsh",))
+        with patch.dict(os.environ, {"DSH_MCP_CODEX_EXE": "auto", "LOCALAPPDATA": str(local_root)}):
+            self.assertTrue(codex_worker.permitted(rules, ""))
+            with patch.object(codex_worker.shutil, "which", return_value=None):
+                self.assertEqual(codex_worker.resolve_executable(""), (newer.resolve(), "localappdata"))
+
     def test_resolve_executable_priority(self):
         cfg_exe = self.make_exe("cfg")
         env_exe = self.make_exe("env")
