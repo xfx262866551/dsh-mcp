@@ -320,6 +320,51 @@ class CodexWorkerTests(unittest.TestCase):
             with patch.object(codex_worker.shutil, "which", return_value=None):
                 self.assertEqual(codex_worker.resolve_executable(), (None, "missing"))
 
+    def clean_localappdata_env(self, local_root):
+        env = {k: v for k, v in os.environ.items() if k != "DSH_MCP_CODEX_EXE"}
+        env["LOCALAPPDATA"] = str(local_root)
+        return env
+
+    def test_resolve_executable_finds_hashed_localappdata_subdir(self):
+        local_root = self.root / "local"
+        exe = self.make_exe("local", "OpenAI", "Codex", "bin", "d4f3af0af09861c7")
+        with patch.dict(os.environ, self.clean_localappdata_env(local_root), clear=True):
+            with patch.object(codex_worker.shutil, "which", return_value=None):
+                self.assertEqual(codex_worker.resolve_executable(),
+                                 (exe.resolve(), "localappdata"))
+
+    def test_resolve_executable_localappdata_picks_newest_hash_subdir(self):
+        local_root = self.root / "local"
+        older = self.make_exe("local", "OpenAI", "Codex", "bin", "zzz-older")
+        newer = self.make_exe("local", "OpenAI", "Codex", "bin", "aaa-newer")
+        os.utime(older, ns=(1_000_000_000, 1_000_000_000))
+        os.utime(newer, ns=(2_000_000_000, 2_000_000_000))
+        with patch.dict(os.environ, self.clean_localappdata_env(local_root), clear=True):
+            with patch.object(codex_worker.shutil, "which", return_value=None):
+                self.assertEqual(codex_worker.resolve_executable(),
+                                 (newer.resolve(), "localappdata"))
+        os.utime(older, ns=(3_000_000_000, 3_000_000_000))
+        with patch.dict(os.environ, self.clean_localappdata_env(local_root), clear=True):
+            with patch.object(codex_worker.shutil, "which", return_value=None):
+                self.assertEqual(codex_worker.resolve_executable(),
+                                 (older.resolve(), "localappdata"))
+
+    def test_resolve_executable_explicit_pins_do_not_fall_back_to_hash_subdir(self):
+        local_root = self.root / "local"
+        hashed = self.make_exe("local", "OpenAI", "Codex", "bin", "d4f3af0af09861c7")
+        for value in ("off", " OFF "):
+            env = self.clean_localappdata_env(local_root)
+            env["DSH_MCP_CODEX_EXE"] = value
+            with self.subTest(value=value), patch.dict(os.environ, env, clear=True):
+                with patch.object(codex_worker.shutil, "which", return_value=None):
+                    self.assertEqual(codex_worker.resolve_executable(), (None, "env"))
+        env = self.clean_localappdata_env(local_root)
+        env["DSH_MCP_CODEX_EXE"] = str(self.root / "no-such-dir" / "codex.exe")
+        with patch.dict(os.environ, env, clear=True):
+            with patch.object(codex_worker.shutil, "which", return_value=None):
+                self.assertEqual(codex_worker.resolve_executable(), (None, "missing"))
+        self.assertTrue(hashed.exists())
+
     def test_status_fields_and_local_opt_in(self):
         exe = self.make_exe("cfg")
         with patch.dict(os.environ, {"DSH_MCP_CODEX_EXE": "", "LOCALAPPDATA": ""}):

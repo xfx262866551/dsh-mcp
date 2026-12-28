@@ -1,9 +1,11 @@
 """One-shot read-only Codex reviews. No DSH profile, session or model selection."""
 import json
+from itertools import islice
 import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 import threading
@@ -19,6 +21,7 @@ REASONING_EFFORTS = ("", "low", "medium", "high", "xhigh", "max")
 REASONING_LEVELS = ("low", "medium", "high", "xhigh", "max")
 MAX_MODELS_CACHE = 4 * 1024 * 1024
 MAX_DISPLAY_NAME = 80
+MAX_BIN_SCAN = 64
 MODE = "read-only-ephemeral"
 
 
@@ -114,6 +117,34 @@ def _codex_file(value):
     return path.resolve(strict=True)
 
 
+def _hashed_localappdata_codex(base):
+    """Bounded one-level scan of the Codex bin directory for <hash>/codex.exe."""
+    candidates = []
+    try:
+        with os.scandir(base) as entries:
+            for entry in islice(entries, MAX_BIN_SCAN):
+                try:
+                    if not entry.is_dir(follow_symlinks=False):
+                        continue
+                    child = Path(entry.path)
+                    info = child.lstat()
+                    if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
+                        continue
+                    if not discovery.valid(child, directory=True):
+                        continue
+                    path = _codex_file(child / "codex.exe")
+                    if path is None:
+                        continue
+                    candidates.append((path.stat().st_mtime_ns, path))
+                except (OSError, ValueError, RuntimeError):
+                    continue
+    except OSError:
+        return None
+    if not candidates:
+        return None
+    return max(candidates, key=lambda item: (item[0], str(item[1]).lower()))[1]
+
+
 def environment_disabled():
     return os.environ.get("DSH_MCP_CODEX_EXE", "").strip().casefold() == "off"
 
@@ -143,6 +174,8 @@ def resolve_executable(configured_path=""):
     base = Path(os.environ.get("LOCALAPPDATA", "")) / "OpenAI/Codex/bin"
     if base.is_absolute():
         path = _codex_file(base / "codex.exe")
+        if path is None:
+            path = _hashed_localappdata_codex(base)
         if path is not None:
             return path, "localappdata"
     return None, "missing"
